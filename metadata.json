@@ -1,0 +1,6 @@
+{
+  "name": "SuaSpeak",
+  "description": "SuaSpeak — Ứng dụng học tiếng Anh giao tiếp song ngữ Việt - Anh với AI: luyện nói theo tình huống A1-C1, Shadowing phụ đề đồng bộ, nhập vai chấm điểm phát âm, luyện dịch & đặt câu 270 bài A1-C1 và phản xạ 3 buổi.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,469 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidLevel(level) {
+      return level is string && level in ['A1', 'A2', 'B1', 'B2', 'C1'];
+    }
+
+    function isValidBoundedList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'xp', 'streak', 'lastPracticeDate',
+          'dailyGoalMinutes', 'reminderEnabled', 'reminderTime', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'xp', 'streak', 'lastPracticeDate',
+          'dailyGoalMinutes', 'reminderEnabled', 'reminderTime',
+          'learningGoal', 'estimatedLevel', 'onboardingCompleted', 'preferredCategories',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.xp is int && data.xp >= 0 && data.xp <= 10000000
+        && data.streak is int && data.streak >= 0 && data.streak <= 10000
+        && data.lastPracticeDate is string && data.lastPracticeDate.size() <= 10
+        && data.dailyGoalMinutes is int && data.dailyGoalMinutes >= 5 && data.dailyGoalMinutes <= 240
+        && data.reminderEnabled is bool
+        && data.reminderTime is string && data.reminderTime.size() == 5 && data.reminderTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && (!('learningGoal' in data) || (data.learningGoal is string && data.learningGoal.size() <= 120))
+        && (!('estimatedLevel' in data) || isValidLevel(data.estimatedLevel))
+        && (!('onboardingCompleted' in data) || data.onboardingCompleted is bool)
+        && (!('preferredCategories' in data) || (isValidBoundedList(data.preferredCategories, 10) && (data.preferredCategories.size() == 0 || data.preferredCategories[0] is string)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'avatarInitials', 'xp', 'streak',
+          'avgScore', 'scenariosCompleted', 'isPublic', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'avatarInitials', 'xp', 'streak',
+          'avgScore', 'scenariosCompleted', 'isPublic', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.avatarInitials is string && data.avatarInitials.size() >= 1 && data.avatarInitials.size() <= 4
+        && data.xp is int && data.xp >= 0 && data.xp <= 10000000
+        && data.streak is int && data.streak >= 0 && data.streak <= 10000
+        && data.avgScore is int && data.avgScore >= 0 && data.avgScore <= 100
+        && data.scenariosCompleted is int && data.scenariosCompleted >= 0 && data.scenariosCompleted <= 100000
+        && data.isPublic is bool && data.isPublic == true
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyChunk(data) {
+      return data.keys().hasAll([
+          'uid', 'dateKey', 'topic', 'level', 'sentenceEn', 'sentenceVi',
+          'chunks', 'memorized', 'bestScore', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'dateKey', 'topic', 'level', 'sentenceEn', 'sentenceVi',
+          'ipa', 'contextNoteVi', 'pronunciationTipVi', 'chunks',
+          'memorized', 'bestScore', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.dateKey is string && data.dateKey.size() == 10
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 80
+        && isValidLevel(data.level)
+        && data.sentenceEn is string && data.sentenceEn.size() >= 1 && data.sentenceEn.size() <= 500
+        && data.sentenceVi is string && data.sentenceVi.size() >= 1 && data.sentenceVi.size() <= 500
+        && (!('ipa' in data) || (data.ipa is string && data.ipa.size() <= 500))
+        && (!('contextNoteVi' in data) || (data.contextNoteVi is string && data.contextNoteVi.size() <= 1000))
+        && (!('pronunciationTipVi' in data) || (data.pronunciationTipVi is string && data.pronunciationTipVi.size() <= 1000))
+        && isValidBoundedList(data.chunks, 6)
+        && data.chunks.size() > 0 && data.chunks[0] is map
+        && data.memorized is bool
+        && data.bestScore is int && data.bestScore >= 0 && data.bestScore <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomScenario(data) {
+      return data.keys().hasAll([
+          'uid', 'title', 'titleVi', 'category', 'level', 'descriptionVi',
+          'userRole', 'aiRole', 'openingAiLine', 'openingAiLineVi', 'shadowingLines', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'title', 'titleVi', 'category', 'level', 'descriptionVi',
+          'userRole', 'aiRole', 'openingAiLine', 'openingAiLineVi', 'shadowingLines',
+          'studyVocabulary', 'studyPhrases', 'createdAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.titleVi is string && data.titleVi.size() >= 1 && data.titleVi.size() <= 140
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && isValidLevel(data.level)
+        && data.descriptionVi is string && data.descriptionVi.size() >= 1 && data.descriptionVi.size() <= 600
+        && data.userRole is string && data.userRole.size() >= 1 && data.userRole.size() <= 100
+        && data.aiRole is string && data.aiRole.size() >= 1 && data.aiRole.size() <= 100
+        && data.openingAiLine is string && data.openingAiLine.size() >= 1 && data.openingAiLine.size() <= 500
+        && data.openingAiLineVi is string && data.openingAiLineVi.size() >= 1 && data.openingAiLineVi.size() <= 500
+        && isValidBoundedList(data.shadowingLines, 30)
+        && data.shadowingLines.size() > 0 && data.shadowingLines[0] is map
+        && (!('studyVocabulary' in data) || (isValidBoundedList(data.studyVocabulary, 12) && (data.studyVocabulary.size() == 0 || data.studyVocabulary[0] is map)))
+        && (!('studyPhrases' in data) || (isValidBoundedList(data.studyPhrases, 10) && (data.studyPhrases.size() == 0 || data.studyPhrases[0] is map)))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPracticeSession(data) {
+      return data.keys().hasAll([
+          'uid', 'scenarioId', 'scenarioTitle', 'level', 'mode', 'turns',
+          'overallScore', 'pronunciationScore', 'fluencyScore', 'vocabularyScore',
+          'grammarScore', 'summaryVi', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'scenarioId', 'scenarioTitle', 'level', 'mode', 'turns',
+          'overallScore', 'pronunciationScore', 'fluencyScore', 'vocabularyScore',
+          'grammarScore', 'summaryVi', 'createdAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.scenarioId is string && data.scenarioId.size() >= 1 && data.scenarioId.size() <= 128
+        && data.scenarioTitle is string && data.scenarioTitle.size() >= 1 && data.scenarioTitle.size() <= 140
+        && isValidLevel(data.level)
+        && data.mode is string && data.mode in ['roleplay', 'shadowing', 'topic_qa']
+        && isValidBoundedList(data.turns, 40)
+        && data.turns.size() > 0 && data.turns[0] is map
+        && data.overallScore is int && data.overallScore >= 0 && data.overallScore <= 100
+        && data.pronunciationScore is int && data.pronunciationScore >= 0 && data.pronunciationScore <= 100
+        && data.fluencyScore is int && data.fluencyScore >= 0 && data.fluencyScore <= 100
+        && data.vocabularyScore is int && data.vocabularyScore >= 0 && data.vocabularyScore <= 100
+        && data.grammarScore is int && data.grammarScore >= 0 && data.grammarScore <= 100
+        && data.summaryVi is string && data.summaryVi.size() <= 2000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReflexTopic(data) {
+      return data.keys().hasAll([
+          'uid', 'topicKey', 'title', 'titleVi', 'level', 'isAiGenerated',
+          'sessionsCompleted', 'nextReviewDate', 'lastStudiedDate',
+          'listeningItems', 'qaPrompts', 'sentenceTasks', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'topicKey', 'title', 'titleVi', 'contextVi', 'level', 'isAiGenerated',
+          'sessionsCompleted', 'nextReviewDate', 'lastStudiedDate',
+          'listeningItems', 'qaPrompts', 'sentenceTasks', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.topicKey is string && data.topicKey.size() >= 1 && data.topicKey.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.titleVi is string && data.titleVi.size() >= 1 && data.titleVi.size() <= 140
+        && (!('contextVi' in data) || (data.contextVi is string && data.contextVi.size() <= 600))
+        && isValidLevel(data.level)
+        && data.isAiGenerated is bool
+        && data.sessionsCompleted is int && data.sessionsCompleted >= 0 && data.sessionsCompleted <= 3
+        && data.nextReviewDate is string && data.nextReviewDate.size() <= 10
+        && data.lastStudiedDate is string && data.lastStudiedDate.size() <= 10
+        && isValidBoundedList(data.listeningItems, 10)
+        && data.listeningItems.size() > 0 && data.listeningItems[0] is map
+        && isValidBoundedList(data.qaPrompts, 10)
+        && data.qaPrompts.size() > 0 && data.qaPrompts[0] is map
+        && isValidBoundedList(data.sentenceTasks, 10)
+        && data.sentenceTasks.size() > 0 && data.sentenceTasks[0] is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidShadowingLesson(data) {
+      return data.keys().hasAll([
+          'uid', 'title', 'sourceType', 'sourceUrl', 'embedId', 'level', 'lines', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'title', 'sourceType', 'sourceUrl', 'embedId', 'level', 'lines', 'createdAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.sourceType is string && data.sourceType in ['youtube', 'spotify', 'custom']
+        && data.sourceUrl is string && data.sourceUrl.size() <= 500
+        && data.embedId is string && data.embedId.size() <= 200
+        && isValidLevel(data.level)
+        && isValidBoundedList(data.lines, 40)
+        && data.lines.size() > 0 && data.lines[0] is map
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSavedWord(data) {
+      return data.keys().hasAll([
+          'uid', 'word', 'ipa', 'partOfSpeech', 'meaningVi', 'exampleEn', 'exampleVi', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'word', 'ipa', 'partOfSpeech', 'meaningVi', 'exampleEn', 'exampleVi', 'createdAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.word is string && data.word.size() >= 1 && data.word.size() <= 120
+        && data.ipa is string && data.ipa.size() <= 160
+        && data.partOfSpeech is string && data.partOfSpeech.size() <= 60
+        && data.meaningVi is string && data.meaningVi.size() >= 1 && data.meaningVi.size() <= 500
+        && data.exampleEn is string && data.exampleEn.size() <= 500
+        && data.exampleVi is string && data.exampleVi.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMistakeReview(data) {
+      return data.keys().hasAll([
+          'uid', 'sourceTitle', 'userSentence', 'correctionEn', 'explanationVi', 'category', 'reviewed', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'sourceTitle', 'userSentence', 'correctionEn', 'explanationVi', 'category', 'reviewed', 'createdAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.sourceTitle is string && data.sourceTitle.size() >= 1 && data.sourceTitle.size() <= 140
+        && data.userSentence is string && data.userSentence.size() >= 1 && data.userSentence.size() <= 500
+        && data.correctionEn is string && data.correctionEn.size() >= 1 && data.correctionEn.size() <= 500
+        && data.explanationVi is string && data.explanationVi.size() >= 1 && data.explanationVi.size() <= 800
+        && data.category is string && data.category in ['pronunciation', 'grammar', 'vocabulary', 'quiz']
+        && data.reviewed is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLessonProgress(data) {
+      return data.keys().hasAll([
+          'uid', 'lessonKey', 'categoryId', 'topicTitle', 'level',
+          'quizScore', 'speakingScore', 'roleplayScore', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'lessonKey', 'categoryId', 'topicTitle', 'level',
+          'quizScore', 'speakingScore', 'roleplayScore', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.lessonKey is string && data.lessonKey.size() >= 1 && data.lessonKey.size() <= 128
+        && data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 64
+        && data.topicTitle is string && data.topicTitle.size() >= 1 && data.topicTitle.size() <= 140
+        && isValidLevel(data.level)
+        && data.quizScore is int && data.quizScore >= 0 && data.quizScore <= 100
+        && data.speakingScore is int && data.speakingScore >= 0 && data.speakingScore <= 100
+        && data.roleplayScore is int && data.roleplayScore >= 0 && data.roleplayScore <= 100
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTranslationProgress(data) {
+      return data.keys().hasAll([
+          'uid', 'itemId', 'level', 'categoryId', 'mode',
+          'bestScore', 'attempts', 'lastAnswer', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'itemId', 'level', 'categoryId', 'mode',
+          'bestScore', 'attempts', 'lastAnswer', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128
+        && isValidLevel(data.level)
+        && data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 64
+        && data.mode is string && data.mode in ['vi_to_en', 'en_to_vi', 'sentence_build']
+        && data.bestScore is int && data.bestScore >= 0 && data.bestScore <= 100
+        && data.attempts is int && data.attempts >= 1 && data.attempts <= 10000
+        && data.lastAnswer is string && data.lastAnswer.size() <= 600
+        && data.updatedAt is timestamp;
+    }
+
+    match /leaderboard/{userId} {
+      allow get: if isValidId(userId) && existing().isPublic == true;
+      allow list: if existing().isPublic == true;
+      allow create: if isValidId(userId) && isOwner(userId)
+        && isValidLeaderboardEntry(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId)
+        && isValidLeaderboardEntry(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'avatarInitials', 'xp', 'streak', 'avgScore', 'scenariosCompleted', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'xp', 'streak', 'lastPracticeDate', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'dailyGoalMinutes', 'reminderEnabled', 'reminderTime', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'learningGoal', 'estimatedLevel', 'onboardingCompleted', 'preferredCategories', 'dailyGoalMinutes', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'estimatedLevel', 'updatedAt'
+          ])
+        );
+      allow delete: if false;
+
+      match /dailyChunks/{chunkId} {
+        allow get: if isValidId(userId) && isValidId(chunkId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(chunkId) && isOwner(userId)
+          && isValidDailyChunk(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(chunkId) && isOwner(userId)
+          && isValidDailyChunk(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'memorized', 'bestScore', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(chunkId) && isOwner(userId);
+      }
+
+      match /customScenarios/{scenarioId} {
+        allow get: if isValidId(userId) && isValidId(scenarioId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(scenarioId) && isOwner(userId)
+          && isValidCustomScenario(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(scenarioId) && isOwner(userId);
+      }
+
+      match /sessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(sessionId) && isOwner(userId)
+          && isValidPracticeSession(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+      }
+
+      match /reflexTopics/{topicId} {
+        allow get: if isValidId(userId) && isValidId(topicId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(topicId) && isOwner(userId)
+          && isValidReflexTopic(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(topicId) && isOwner(userId)
+          && isValidReflexTopic(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().sessionsCompleted < 3
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'sessionsCompleted', 'nextReviewDate', 'lastStudiedDate', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(topicId) && isOwner(userId);
+      }
+
+      match /shadowingLessons/{lessonId} {
+        allow get: if isValidId(userId) && isValidId(lessonId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(lessonId) && isOwner(userId)
+          && isValidShadowingLesson(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(lessonId) && isOwner(userId);
+      }
+
+      match /savedWords/{wordId} {
+        allow get: if isValidId(userId) && isValidId(wordId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(wordId) && isOwner(userId)
+          && isValidSavedWord(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(wordId) && isOwner(userId);
+      }
+
+      match /mistakeReviews/{mistakeId} {
+        allow get: if isValidId(userId) && isValidId(mistakeId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(mistakeId) && isOwner(userId)
+          && isValidMistakeReview(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(mistakeId) && isOwner(userId)
+          && isValidMistakeReview(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['reviewed']);
+        allow delete: if isValidId(userId) && isValidId(mistakeId) && isOwner(userId);
+      }
+
+      match /lessonProgress/{lessonKey} {
+        allow get: if isValidId(userId) && isValidId(lessonKey) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(lessonKey) && isOwner(userId)
+          && isValidLessonProgress(incoming())
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(lessonKey) && isOwner(userId)
+          && isValidLessonProgress(incoming())
+          && incoming().uid == existing().uid
+          && incoming().lessonKey == existing().lessonKey
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'quizScore', 'speakingScore', 'roleplayScore', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(lessonKey) && isOwner(userId);
+      }
+
+      match /translationProgress/{itemId} {
+        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(itemId) && isOwner(userId)
+          && isValidTranslationProgress(incoming())
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(itemId) && isOwner(userId)
+          && isValidTranslationProgress(incoming())
+          && incoming().uid == existing().uid
+          && incoming().itemId == existing().itemId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'mode', 'bestScore', 'attempts', 'lastAnswer', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+      }
+    }
+  }
+}

@@ -1,0 +1,259 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private learner profile, daily habit goal, streak, onboarding state, placement level, and reminder preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "xp": { "type": "integer" },
+        "streak": { "type": "integer" },
+        "lastPracticeDate": { "type": "string", "maxLength": 10 },
+        "dailyGoalMinutes": { "type": "integer" },
+        "reminderEnabled": { "type": "boolean" },
+        "reminderTime": { "type": "string", "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "learningGoal": { "type": "string", "maxLength": 120 },
+        "estimatedLevel": { "type": "string", "enum": ["A1", "A2", "B1", "B2", "C1"] },
+        "onboardingCompleted": { "type": "boolean" },
+        "preferredCategories": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "xp", "streak", "lastPracticeDate", "dailyGoalMinutes", "reminderEnabled", "reminderTime", "createdAt", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public ranking entry containing non-PII learner progress stats.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "avatarInitials": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "xp": { "type": "integer" },
+        "streak": { "type": "integer" },
+        "avgScore": { "type": "integer" },
+        "scenariosCompleted": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "avatarInitials", "xp", "streak", "avgScore", "scenariosCompleted", "isPublic", "updatedAt"]
+    },
+    "DailyChunkRecord": {
+      "title": "DailyChunkRecord",
+      "description": "Daily AI-generated English chunk sentence per topic and memorization state.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "level": { "type": "string", "enum": ["A1", "A2", "B1", "B2", "C1"] },
+        "sentenceEn": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "sentenceVi": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "ipa": { "type": "string", "maxLength": 500 },
+        "contextNoteVi": { "type": "string", "maxLength": 1000 },
+        "pronunciationTipVi": { "type": "string", "maxLength": 1000 },
+        "chunks": { "type": "array" },
+        "memorized": { "type": "boolean" },
+        "bestScore": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "dateKey", "topic", "level", "sentenceEn", "sentenceVi", "chunks", "memorized", "bestScore", "createdAt", "updatedAt"]
+    },
+    "CustomScenario": {
+      "title": "CustomScenario",
+      "description": "AI-generated custom communication scenario from A1 to C1.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "titleVi": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "level": { "type": "string", "enum": ["A1", "A2", "B1", "B2", "C1"] },
+        "descriptionVi": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "userRole": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "aiRole": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "openingAiLine": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "openingAiLineVi": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "shadowingLines": { "type": "array" },
+        "studyVocabulary": { "type": "array" },
+        "studyPhrases": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "titleVi", "category", "level", "descriptionVi", "userRole", "aiRole", "openingAiLine", "openingAiLineVi", "shadowingLines", "createdAt"]
+    },
+    "PracticeSession": {
+      "title": "PracticeSession",
+      "description": "Saved conversation history and rubric evaluation for review.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scenarioId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "scenarioTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "level": { "type": "string", "enum": ["A1", "A2", "B1", "B2", "C1"] },
+        "mode": { "type": "string", "enum": ["roleplay", "shadowing", "topic_qa"] },
+        "turns": { "type": "array" },
+        "overallScore": { "type": "integer" },
+        "pronunciationScore": { "type": "integer" },
+        "fluencyScore": { "type": "integer" },
+        "vocabularyScore": { "type": "integer" },
+        "grammarScore": { "type": "integer" },
+        "summaryVi": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "scenarioId", "scenarioTitle", "level", "mode", "turns", "overallScore", "pronunciationScore", "fluencyScore", "vocabularyScore", "grammarScore", "summaryVi", "createdAt"]
+    },
+    "ReflexTopicProgress": {
+      "title": "ReflexTopicProgress",
+      "description": "Topic-based Listening/Q&A/Sentence pack with 3-session next-day spaced review tracking.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "topicKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "titleVi": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "contextVi": { "type": "string", "maxLength": 600 },
+        "level": { "type": "string", "enum": ["A1", "A2", "B1", "B2", "C1"] },
+        "isAiGenerated": { "type": "boolean" },
+        "sessionsCompleted": { "type": "integer" },
+        "nextReviewDate": { "type": "string", "maxLength": 10 },
+        "lastStudiedDate": { "type": "string", "maxLength": 10 },
+        "listeningItems": { "type": "array" },
+        "qaPrompts": { "type": "array" },
+        "sentenceTasks": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "topicKey", "title", "titleVi", "level", "isAiGenerated", "sessionsCompleted", "nextReviewDate", "lastStudiedDate", "listeningItems", "qaPrompts", "sentenceTasks", "createdAt", "updatedAt"]
+    },
+    "ShadowingLesson": {
+      "title": "ShadowingLesson",
+      "description": "Custom YouTube or Spotify shadowing lesson with timed subtitles.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "sourceType": { "type": "string", "enum": ["youtube", "spotify", "custom"] },
+        "sourceUrl": { "type": "string", "maxLength": 500 },
+        "embedId": { "type": "string", "maxLength": 200 },
+        "level": { "type": "string", "enum": ["A1", "A2", "B1", "B2", "C1"] },
+        "lines": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "sourceType", "sourceUrl", "embedId", "level", "lines", "createdAt"]
+    },
+    "SavedWord": {
+      "title": "SavedWord",
+      "description": "Saved word or conversational chunk from the quick dictionary.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "word": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ipa": { "type": "string", "maxLength": 160 },
+        "partOfSpeech": { "type": "string", "maxLength": 60 },
+        "meaningVi": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "exampleEn": { "type": "string", "maxLength": 500 },
+        "exampleVi": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "word", "ipa", "partOfSpeech", "meaningVi", "exampleEn", "exampleVi", "createdAt"]
+    },
+    "MistakeReviewItem": {
+      "title": "MistakeReviewItem",
+      "description": "Saved speaking/grammar/quiz mistake for targeted review.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "userSentence": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "correctionEn": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "explanationVi": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "category": { "type": "string", "enum": ["pronunciation", "grammar", "vocabulary", "quiz"] },
+        "reviewed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "sourceTitle", "userSentence", "correctionEn", "explanationVi", "category", "reviewed", "createdAt"]
+    },
+    "LessonProgressRecord": {
+      "title": "LessonProgressRecord",
+      "description": "Completed structured lesson record across the 8 categories.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lessonKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "topicTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "level": { "type": "string", "enum": ["A1", "A2", "B1", "B2", "C1"] },
+        "quizScore": { "type": "integer" },
+        "speakingScore": { "type": "integer" },
+        "roleplayScore": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "lessonKey", "categoryId", "topicTitle", "level", "quizScore", "speakingScore", "roleplayScore", "updatedAt"]
+    },
+    "TranslationProgress": {
+      "title": "TranslationProgress",
+      "description": "Completed translation and sentence-building exercise mastery per item.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "level": { "type": "string", "enum": ["A1", "A2", "B1", "B2", "C1"] },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "mode": { "type": "string", "enum": ["vi_to_en", "en_to_vi", "sentence_build"] },
+        "bestScore": { "type": "integer" },
+        "attempts": { "type": "integer" },
+        "lastAnswer": { "type": "string", "maxLength": 600 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "itemId", "level", "categoryId", "mode", "bestScore", "attempts", "lastAnswer", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile, learning path, and reminder settings."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public non-PII leaderboard statistics."
+    },
+    "/users/{userId}/dailyChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/DailyChunkRecord" },
+      "description": "Daily topic-based chunk sentences saved by the user."
+    },
+    "/users/{userId}/customScenarios/{scenarioId}": {
+      "schema": { "$ref": "#/entities/CustomScenario" },
+      "description": "Custom AI-generated roleplay and shadowing scenarios."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/PracticeSession" },
+      "description": "Saved conversation roleplay transcripts and scores."
+    },
+    "/users/{userId}/reflexTopics/{topicId}": {
+      "schema": { "$ref": "#/entities/ReflexTopicProgress" },
+      "description": "Topic-based reflex packs with 3-session review schedule."
+    },
+    "/users/{userId}/shadowingLessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/ShadowingLesson" },
+      "description": "Custom YouTube and Spotify shadowing lessons."
+    },
+    "/users/{userId}/savedWords/{wordId}": {
+      "schema": { "$ref": "#/entities/SavedWord" },
+      "description": "Saved dictionary words and conversational chunks."
+    },
+    "/users/{userId}/mistakeReviews/{mistakeId}": {
+      "schema": { "$ref": "#/entities/MistakeReviewItem" },
+      "description": "Mistakes saved from roleplay and quizzes for targeted review."
+    },
+    "/users/{userId}/lessonProgress/{lessonKey}": {
+      "schema": { "$ref": "#/entities/LessonProgressRecord" },
+      "description": "Completion progress for structured curriculum lessons."
+    },
+    "/users/{userId}/translationProgress/{itemId}": {
+      "schema": { "$ref": "#/entities/TranslationProgress" },
+      "description": "Mastery progress for bilingual translation and sentence-building drills."
+    }
+  }
+}

@@ -1,0 +1,2237 @@
+import dotenv from 'dotenv';
+import express from 'express';
+import type { Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+
+function getAiClient(apiVersion?: string): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured on the server.');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    ...(apiVersion ? { apiVersion } : {}),
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function sendAiError(res: Response, err: unknown, fallbackMessage: string) {
+  console.error('[AI Route Error]', err);
+  const message = err instanceof Error ? err.message : fallbackMessage;
+  if (message.includes('API_KEY') || message.includes('PERMISSION_DENIED') || message.includes('403')) {
+    return res.status(403).json({ error: 'API key chưa hợp lệ hoặc thiếu quyền truy cập. Vui lòng kiểm tra trong Settings > Secrets.' });
+  }
+  if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
+    return res.status(429).json({ error: 'Hệ thống đang tạm quá tải lượt gọi AI. Vui lòng thử lại sau vài giây.' });
+  }
+  if (message.includes('503') || message.includes('UNAVAILABLE') || message.includes('high demand')) {
+    return res.status(503).json({ error: 'Máy chủ AI đang có lượng truy cập cao tạm thời. Vui lòng bấm thử lại sau vài giây.' });
+  }
+  if (message.toLowerCase().includes('timeout')) {
+    return res.status(504).json({ error: 'AI đang phản hồi chậm tạm thời. Vui lòng bấm thử lại sau vài giây.' });
+  }
+  return res.status(500).json({ error: message || fallbackMessage });
+}
+
+function safeJsonParse<T>(raw: string | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    // Strip markdown fences or leading/trailing prose if the model included any
+    const cleaned = trimmed
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    try {
+      return JSON.parse(cleaned) as T;
+    } catch {
+      const firstBrace = cleaned.indexOf('{');
+      const lastBrace = cleaned.lastIndexOf('}');
+      if (firstBrace >= 0 && lastBrace > firstBrace) {
+        try {
+          return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)) as T;
+        } catch {
+          return fallback;
+        }
+      }
+      return fallback;
+    }
+  }
+}
+
+function clampStr(val: unknown, maxLen: number, fallback = ''): string {
+  const s = typeof val === 'string' && val.trim() ? val.trim() : fallback;
+  return s.length > maxLen ? `${s.slice(0, maxLen - 1).trimEnd()}…` : s;
+}
+
+const YOUTUBE_ALLOWED_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'youtu.be',
+]);
+
+function decodeXmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCharCode(Number(dec)));
+}
+
+function normalizeYoutubeVideoUrl(rawUrl: string): string | null {
+  try {
+    const u = new URL(rawUrl.trim());
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || !YOUTUBE_ALLOWED_HOSTS.has(u.hostname.toLowerCase())) {
+      return null;
+    }
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+function extractYoutubeVideoId(rawUrl: string): string | null {
+  const input = rawUrl.trim();
+  if (!input) return null;
+  if (/^[a-zA-Z0-9_-]{11}$/.test(input)) return input;
+  try {
+    const withProto = input.startsWith('http') ? input : `https://${input}`;
+    const u = new URL(withProto);
+    const host = u.hostname.toLowerCase();
+    if (!YOUTUBE_ALLOWED_HOSTS.has(host)) return null;
+    if (host === 'youtu.be') {
+      const id = u.pathname.replace(/^\/+/, '').split('/')[0];
+      return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
+    }
+    const vParam = u.searchParams.get('v');
+    if (vParam && /^[a-zA-Z0-9_-]{11}$/.test(vParam)) return vParam;
+    const pathMatch = u.pathname.match(/\/(?:shorts|embed|live|v)\/([a-zA-Z0-9_-]{11})/);
+    if (pathMatch) return pathMatch[1];
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeYoutubeChannelInput(raw: string): { channelId?: string; pageUrl?: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (/^UC[a-zA-Z0-9_-]{18,}$/.test(trimmed)) {
+    return { channelId: trimmed };
+  }
+
+  if (/^@[a-zA-Z0-9_.-]{2,}$/.test(trimmed)) {
+    return { pageUrl: `https://www.youtube.com/${trimmed}/videos` };
+  }
+
+  try {
+    const withProto = trimmed.startsWith('http') ? trimmed : `https://${trimmed}`;
+    const u = new URL(withProto);
+    if (!YOUTUBE_ALLOWED_HOSTS.has(u.hostname.toLowerCase())) {
+      return null;
+    }
+    const channelMatch = u.pathname.match(/\/channel\/(UC[a-zA-Z0-9_-]{18,})/);
+    if (channelMatch) {
+      return { channelId: channelMatch[1] };
+    }
+    const handleMatch = u.pathname.match(/^\/(@[a-zA-Z0-9_.-]{2,}|c\/[a-zA-Z0-9_.-]+|user\/[a-zA-Z0-9_.-]+)/);
+    if (handleMatch) {
+      return { pageUrl: `https://www.youtube.com/${handleMatch[1]}/videos` };
+    }
+    return { pageUrl: `https://www.youtube.com${u.pathname}` };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchYoutubeVideoMetadata(rawUrl: string): Promise<{ title: string; authorName: string } | null> {
+  const safeUrl = normalizeYoutubeVideoUrl(rawUrl);
+  if (!safeUrl) return null;
+  try {
+    const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(safeUrl)}&format=json`;
+    const resp = await fetch(oembedUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SuaSpeak/1.0)' },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { title?: unknown; author_name?: unknown };
+    return {
+      title: clampStr(data.title, 180, ''),
+      authorName: clampStr(data.author_name, 100, ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+interface YoutubeChannelVideoItem {
+  videoId: string;
+  title: string;
+  url: string;
+  thumbnail: string;
+  descriptionSnippet: string;
+}
+
+async function fetchYoutubeChannelVideos(rawInput: string): Promise<{
+  channelId: string;
+  channelTitle: string;
+  videos: YoutubeChannelVideoItem[];
+}> {
+  const target = normalizeYoutubeChannelInput(rawInput);
+  if (!target) {
+    throw new Error('Link hoặc handle kênh YouTube chưa hợp lệ (VD: @DailyEnglishStories27 hoặc youtube.com/@...).');
+  }
+
+  let channelId = target.channelId || '';
+  if (!channelId && target.pageUrl) {
+    const htmlResp = await fetch(target.pageUrl, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!htmlResp.ok) {
+      throw new Error(`Không thể truy cập trang kênh YouTube (HTTP ${htmlResp.status}).`);
+    }
+    const html = await htmlResp.text();
+    const idMatch =
+      html.match(/"channelId":"(UC[a-zA-Z0-9_-]{18,})"/) ||
+      html.match(/itemprop="channelId"\s+content="(UC[a-zA-Z0-9_-]{18,})"/) ||
+      html.match(/"externalId":"(UC[a-zA-Z0-9_-]{18,})"/);
+    if (!idMatch) {
+      throw new Error('Không tìm thấy mã kênh YouTube (channelId). Vui lòng kiểm tra lại link kênh.');
+    }
+    channelId = idMatch[1];
+  }
+
+  const rssUrl = `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(channelId)}`;
+  const rssResp = await fetch(rssUrl, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SuaSpeak/1.0)' },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!rssResp.ok) {
+    throw new Error(`Không thể đọc danh sách video của kênh (HTTP ${rssResp.status}).`);
+  }
+  const xml = await rssResp.text();
+
+  const headerTitleMatch = xml.match(/<feed[\s\S]*?<title>([\s\S]*?)<\/title>/);
+  const channelTitle = decodeXmlEntities(headerTitleMatch?.[1]?.trim() || 'YouTube English Channel');
+
+  const videos: YoutubeChannelVideoItem[] = [];
+  const entryRegex = /<entry>([\s\S]*?)<\/entry>/g;
+  let match: RegExpExecArray | null;
+  while ((match = entryRegex.exec(xml)) !== null && videos.length < 15) {
+    const block = match[1];
+    const vidMatch = block.match(/<yt:videoId>([^<]+)<\/yt:videoId>/);
+    const titleMatch = block.match(/<title>([\s\S]*?)<\/title>/);
+    const descMatch = block.match(/<media:description>([\s\S]*?)<\/media:description>/);
+    const videoId = vidMatch?.[1]?.trim() || '';
+    const title = decodeXmlEntities(titleMatch?.[1]?.trim() || '');
+    if (!videoId || !title) continue;
+    const rawDesc = decodeXmlEntities(descMatch?.[1]?.trim() || '').replace(/\s+/g, ' ');
+    videos.push({
+      videoId,
+      title,
+      url: `https://www.youtube.com/watch?v=${videoId}`,
+      thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      descriptionSnippet: clampStr(rawDesc, 160, ''),
+    });
+  }
+
+  if (videos.length === 0) {
+    throw new Error('Kênh này chưa có video công khai trong nguồn dữ liệu YouTube.');
+  }
+
+  return { channelId, channelTitle, videos };
+}
+
+function isRetryableAiError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('429') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('econnreset') ||
+    msg.includes('etimedout') ||
+    msg.includes('fetch failed') ||
+    msg.includes('timeout') ||
+    msg.includes('500') ||
+    msg.includes('internal')
+  );
+}
+
+async function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`AI request timeout after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function generateWithRetry(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['models']['generateContent']>[0],
+  options: { allowLiteFallback?: boolean; timeoutMs?: number; maxAttempts?: number } = {},
+) {
+  const { allowLiteFallback = true, timeoutMs = 26000, maxAttempts = 2 } = options;
+  let lastErr: unknown;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const start = Date.now();
+    try {
+      return await withTimeout(ai.models.generateContent(params), timeoutMs);
+    } catch (err) {
+      lastErr = err;
+      if (!isRetryableAiError(err)) throw err;
+      const errMsg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+      // If quota (429) is exhausted on primary model, fail over immediately instead of burning another 429 retry
+      if (allowLiteFallback && params.model === 'gemini-4-hydrogen' && (errMsg.includes('429') || errMsg.includes('resource_exhausted'))) {
+        break;
+      }
+      const elapsed = Date.now() - start;
+      if (elapsed >= timeoutMs - 2000) break;
+      if (attempt < maxAttempts - 1) {
+        await sleep(600 + Math.floor(Math.random() * 350));
+      }
+    }
+  }
+
+  // Fallback to gemini-3.1-flash-lite with resilient backoff retries on transient 503/timeout spikes
+  if (allowLiteFallback && params.model === 'gemini-4-hydrogen' && isRetryableAiError(lastErr)) {
+    const nextConfig = params.config ? { ...params.config } : undefined;
+    if (nextConfig && 'thinkingConfig' in nextConfig) {
+      delete (nextConfig as Record<string, unknown>).thinkingConfig;
+    }
+    const fallbackDelays = [0, 550, 1250];
+    for (let i = 0; i < fallbackDelays.length; i += 1) {
+      if (fallbackDelays[i] > 0) {
+        await sleep(fallbackDelays[i] + Math.floor(Math.random() * 250));
+      }
+      try {
+        return await withTimeout(
+          ai.models.generateContent({
+            ...params,
+            model: 'gemini-3.1-flash-lite',
+            ...(nextConfig ? { config: nextConfig } : {}),
+          }),
+          32000,
+        );
+      } catch (fallbackErr) {
+        lastErr = fallbackErr;
+        if (!isRetryableAiError(fallbackErr)) throw fallbackErr;
+      }
+    }
+  }
+
+  throw lastErr;
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '18mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true });
+  });
+
+  const dailyChunkCache = new Map<string, Record<string, unknown>>();
+  const structuredLessonCache = new Map<string, Record<string, unknown>>();
+
+  // 1. Daily Chunk Sentence by Topic & Level (A1-C1)
+  app.post('/api/ai/daily-chunk', async (req: Request, res: Response) => {
+    try {
+      const {
+        topic = 'Đi làm (Workplace)',
+        level = 'B1',
+        dateKey = '',
+        forceNew = false,
+        avoidSentence = '',
+      } = req.body ?? {};
+      const cacheKey = `${String(dateKey)}::${String(topic)}::${String(level)}`;
+      if (!forceNew && dailyChunkCache.has(cacheKey)) {
+        return res.json(dailyChunkCache.get(cacheKey));
+      }
+
+      const ai = getAiClient();
+      const avoidClause =
+        typeof avoidSentence === 'string' && avoidSentence.trim()
+          ? `\nIMPORTANT: Do NOT repeat or paraphrase this previous sentence: "${avoidSentence.trim().slice(0, 200)}". Pick a completely different everyday scenario and different chunks.`
+          : '';
+
+      const response = await generateWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: `Generate 1 practical, natural, high-frequency spoken English sentence for Vietnamese learners on date "${dateKey}" about topic "${topic}" at CEFR level "${level}".
+The sentence MUST contain 1 to 3 real-world spoken lexical chunks / collocations / phrasal expressions that native speakers actually use daily (appropriate for ${level}).${avoidClause}
+Provide accurate IPA, natural Vietnamese translation, breakdown of each chunk with literal/practical Vietnamese explanation and when to use it, plus 1 concise pronunciation coaching tip in Vietnamese.`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction:
+            'You are an expert bilingual English-Vietnamese communication coach. Output crisp, authentic spoken English and clear Vietnamese explanations. Never output markdown wrappers outside JSON.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              sentenceEn: { type: Type.STRING },
+              sentenceVi: { type: Type.STRING },
+              ipa: { type: Type.STRING },
+              contextNoteVi: { type: Type.STRING },
+              pronunciationTipVi: { type: Type.STRING },
+              chunks: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    phrase: { type: Type.STRING },
+                    meaningVi: { type: Type.STRING },
+                    usageNoteVi: { type: Type.STRING },
+                    exampleEn: { type: Type.STRING },
+                    exampleVi: { type: Type.STRING },
+                  },
+                  required: ['phrase', 'meaningVi', 'usageNoteVi', 'exampleEn', 'exampleVi'],
+                },
+              },
+            },
+            required: ['sentenceEn', 'sentenceVi', 'ipa', 'contextNoteVi', 'pronunciationTipVi', 'chunks'],
+          },
+        },
+      });
+
+      const parsed = safeJsonParse<Record<string, unknown> | null>(response.text, null);
+      if (!parsed || typeof parsed.sentenceEn !== 'string' || !parsed.sentenceEn.trim()) {
+        return res.status(502).json({ error: 'Không thể phân tích câu Chunk từ AI.' });
+      }
+      const resultPayload = {
+        sentenceEn: clampStr(parsed.sentenceEn, 500),
+        sentenceVi: clampStr(parsed.sentenceVi, 600),
+        ipa: clampStr(parsed.ipa, 400),
+        contextNoteVi: clampStr(parsed.contextNoteVi, 600),
+        pronunciationTipVi: clampStr(parsed.pronunciationTipVi, 600),
+        chunks: Array.isArray(parsed.chunks) ? parsed.chunks : [],
+      };
+      if (dailyChunkCache.size >= 150) {
+        const oldestKey = dailyChunkCache.keys().next().value;
+        if (oldestKey) dailyChunkCache.delete(oldestKey);
+      }
+      dailyChunkCache.set(cacheKey, resultPayload);
+      res.json(resultPayload);
+    } catch (err) {
+      sendAiError(res, err, 'Không thể tạo câu tiếng Anh hôm nay.');
+    }
+  });
+
+  // 2. Generate Custom Real-World Scenario (A1-C1)
+  app.post('/api/ai/generate-scenario', async (req: Request, res: Response) => {
+    try {
+      const { topic, level = 'B1', category = 'Custom' } = req.body ?? {};
+      if (!topic || typeof topic !== 'string' || !topic.trim()) {
+        return res.status(400).json({ error: 'Vui lòng nhập chủ đề tình huống.' });
+      }
+      const ai = getAiClient();
+      const targetLineCounts: Record<string, number> = {
+        A1: 6,
+        A2: 10,
+        B1: 15,
+        B2: 20,
+        C1: 25,
+      };
+      const lineCount = targetLineCounts[String(level)] ?? 15;
+
+      const response = await generateWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: `Create a realistic 2-stage English speaking scenario for a Vietnamese learner about "${topic.trim()}" at CEFR level "${level}".
+Difficulty & length calibration:
+- A1 (6 lines): very short, high-frequency everyday survival sentences, simple present/can/want, clear slow structure.
+- A2 (10 lines): practical everyday exchanges, past/future basics, polite requests and daily collocations.
+- B1 (15 lines): natural workplace/daily phrasing, moderate clauses, phrasal verbs, practical lexical chunks.
+- B2 (20 lines): nuanced professional/social communication, negotiation, clear argumentation, idiomatic phrasing.
+- C1 (25 lines): executive, persuasive, diplomatic, or technical depth with sophisticated natural collocations.
+
+Provide EXACTLY ${lineCount} shadowingLines forming a natural, realistic two-person dialogue from start to finish with high practical real-world value, plus clear userRole and aiRole for the follow-up roleplay, AND:
+- studyVocabulary (5 to 6 key vocabulary words/collocations appearing in or directly useful for this dialogue, with word, ipa, partOfSpeech, meaningVi, exampleEn).
+- studyPhrases (4 to 5 reusable real-world sentence patterns/chunks from this situation, with phrase, meaningVi, usageNoteVi, exampleEn).
+Keep descriptionVi concise (under 240 characters), ipa concise (key words or sentence), and focusPhoneme 1 crisp tip.`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction: 'You are an expert English curriculum designer for Vietnamese learners. Output valid compact JSON matching the schema.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              titleVi: { type: Type.STRING },
+              category: { type: Type.STRING },
+              level: { type: Type.STRING },
+              descriptionVi: { type: Type.STRING },
+              userRole: { type: Type.STRING },
+              aiRole: { type: Type.STRING },
+              openingAiLine: { type: Type.STRING },
+              openingAiLineVi: { type: Type.STRING },
+              shadowingLines: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    speaker: { type: Type.STRING },
+                    en: { type: Type.STRING },
+                    vi: { type: Type.STRING },
+                    ipa: { type: Type.STRING },
+                    focusPhoneme: { type: Type.STRING },
+                  },
+                  required: ['speaker', 'en', 'vi', 'ipa', 'focusPhoneme'],
+                },
+              },
+              studyVocabulary: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    word: { type: Type.STRING },
+                    ipa: { type: Type.STRING },
+                    partOfSpeech: { type: Type.STRING },
+                    meaningVi: { type: Type.STRING },
+                    exampleEn: { type: Type.STRING },
+                  },
+                  required: ['word', 'ipa', 'meaningVi'],
+                },
+              },
+              studyPhrases: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    phrase: { type: Type.STRING },
+                    meaningVi: { type: Type.STRING },
+                    usageNoteVi: { type: Type.STRING },
+                    exampleEn: { type: Type.STRING },
+                  },
+                  required: ['phrase', 'meaningVi', 'usageNoteVi'],
+                },
+              },
+            },
+            required: [
+              'title',
+              'titleVi',
+              'category',
+              'level',
+              'descriptionVi',
+              'userRole',
+              'aiRole',
+              'openingAiLine',
+              'openingAiLineVi',
+              'shadowingLines',
+              'studyVocabulary',
+              'studyPhrases',
+            ],
+          },
+        },
+      });
+
+      const parsed = safeJsonParse<Record<string, unknown> | null>(response.text, null);
+      if (!parsed || !Array.isArray(parsed.shadowingLines) || parsed.shadowingLines.length === 0) {
+        return res.status(502).json({ error: 'Không thể tạo kịch bản tình huống từ AI.' });
+      }
+
+      const rawLines = parsed.shadowingLines as Array<Record<string, unknown>>;
+      const cleanLines = rawLines.slice(0, 30).map((l, idx) => ({
+        speaker: clampStr(l.speaker, 40, idx % 2 === 0 ? 'Speaker A' : 'Speaker B'),
+        en: clampStr(l.en, 400, 'Hello!'),
+        vi: clampStr(l.vi, 400, 'Xin chào!'),
+        ipa: clampStr(l.ipa, 240, '/həˈləʊ/'),
+        focusPhoneme: clampStr(l.focusPhoneme, 200, 'Luyện nhấn trọng âm và âm cuối rõ.'),
+      }));
+
+      const rawVocab = Array.isArray(parsed.studyVocabulary) ? (parsed.studyVocabulary as Array<Record<string, unknown>>) : [];
+      const cleanVocab = rawVocab.slice(0, 12).map((v) => ({
+        word: clampStr(v.word, 80, 'phrase'),
+        ipa: clampStr(v.ipa, 100, ''),
+        partOfSpeech: clampStr(v.partOfSpeech, 40, 'phrase'),
+        meaningVi: clampStr(v.meaningVi, 220, ''),
+        exampleEn: clampStr(v.exampleEn, 260, ''),
+      })).filter((v) => v.meaningVi);
+
+      const rawPhrases = Array.isArray(parsed.studyPhrases) ? (parsed.studyPhrases as Array<Record<string, unknown>>) : [];
+      const cleanPhrases = rawPhrases.slice(0, 10).map((p) => ({
+        phrase: clampStr(p.phrase, 160, ''),
+        meaningVi: clampStr(p.meaningVi, 240, ''),
+        usageNoteVi: clampStr(p.usageNoteVi, 260, ''),
+        exampleEn: clampStr(p.exampleEn, 260, ''),
+      })).filter((p) => p.phrase && p.meaningVi);
+
+      res.json({
+        title: clampStr(parsed.title, 135, topic.trim()),
+        titleVi: clampStr(parsed.titleVi, 135, topic.trim()),
+        category: clampStr(parsed.category || category, 58, String(category || 'Custom')),
+        level,
+        descriptionVi: clampStr(parsed.descriptionVi, 560, `Tình huống thực tế về ${topic.trim()}`),
+        userRole: clampStr(parsed.userRole, 95, 'Learner'),
+        aiRole: clampStr(parsed.aiRole, 95, 'Partner'),
+        openingAiLine: clampStr(parsed.openingAiLine, 480, cleanLines[0]?.en || 'Hello, how can I help you today?'),
+        openingAiLineVi: clampStr(parsed.openingAiLineVi, 480, cleanLines[0]?.vi || 'Xin chào, tôi có thể giúp gì cho bạn?'),
+        shadowingLines: cleanLines,
+        studyVocabulary: cleanVocab,
+        studyPhrases: cleanPhrases,
+      });
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi tạo tình huống bằng AI.');
+    }
+  });
+
+  // 3. Generate Custom Reflex Topic Pack (Listening + Topic Q&A + Contextual Sentence Building)
+  app.post('/api/ai/generate-reflex-topic', async (req: Request, res: Response) => {
+    try {
+      const { topic, level = 'B1' } = req.body ?? {};
+      if (!topic || typeof topic !== 'string' || !topic.trim()) {
+        return res.status(400).json({ error: 'Vui lòng nhập chủ đề phản xạ.' });
+      }
+      const ai = getAiClient();
+
+      const response = await generateWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: `Create a complete 3-part English communication reflex pack for the specific topic "${topic.trim()}" calibrated strictly to CEFR level "${level}":
+1. listeningItems (4 items):
+   - spokenEn: Realistic spoken English audio sentence tailored to CEFR "${level}".
+   - promptEn: Concise English comprehension question about spokenEn.
+   - promptVi: Exact natural Vietnamese translation of promptEn.
+   - choicesEn: Array of exactly 3 realistic multiple-choice options in natural English (calibrated to CEFR "${level}").
+   - choices: Array of exactly 3 accurate Vietnamese translations corresponding 1-to-1 with choicesEn at indices 0, 1, 2.
+   - correctIndex: Integer 0..2.
+   - explanationVi: Concise explanation in Vietnamese citing the key phrase in spokenEn.
+2. qaPrompts (3 items): Engaging real-world conversational questions on this topic (questionEn, questionVi, targetChunks array of 2-3 useful phrases for answering).
+3. sentenceTasks (3 items): Specific micro-situations in Vietnamese (situationVi) with required/suggested target words or chunks (targetChunks array) and a natural sampleEn answer.
+Keep contextVi concise (under 240 characters).`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction: 'You design structured English reflex training modules for Vietnamese learners. Return compact valid JSON.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              titleVi: { type: Type.STRING },
+              contextVi: { type: Type.STRING },
+              listeningItems: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    spokenEn: { type: Type.STRING },
+                    promptEn: { type: Type.STRING },
+                    promptVi: { type: Type.STRING },
+                    choicesEn: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    choices: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    correctIndex: { type: Type.INTEGER },
+                    explanationVi: { type: Type.STRING },
+                  },
+                  required: ['spokenEn', 'promptEn', 'promptVi', 'choicesEn', 'choices', 'correctIndex', 'explanationVi'],
+                },
+              },
+              qaPrompts: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    questionEn: { type: Type.STRING },
+                    questionVi: { type: Type.STRING },
+                    targetChunks: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  },
+                  required: ['questionEn', 'questionVi', 'targetChunks'],
+                },
+              },
+              sentenceTasks: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    situationVi: { type: Type.STRING },
+                    targetChunks: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    grammarFocusVi: { type: Type.STRING },
+                    sampleEn: { type: Type.STRING },
+                  },
+                  required: ['situationVi', 'targetChunks', 'grammarFocusVi', 'sampleEn'],
+                },
+              },
+            },
+            required: ['title', 'titleVi', 'contextVi', 'listeningItems', 'qaPrompts', 'sentenceTasks'],
+          },
+        },
+      });
+
+      const parsed = safeJsonParse<Record<string, unknown> | null>(response.text, null);
+      if (
+        !parsed ||
+        !Array.isArray(parsed.listeningItems) ||
+        parsed.listeningItems.length === 0 ||
+        !Array.isArray(parsed.qaPrompts) ||
+        parsed.qaPrompts.length === 0 ||
+        !Array.isArray(parsed.sentenceTasks) ||
+        parsed.sentenceTasks.length === 0
+      ) {
+        return res.status(502).json({ error: 'Không thể tạo bộ bài tập phản xạ.' });
+      }
+      const cleanListeningItems = parsed.listeningItems.slice(0, 10).map((raw) => {
+        const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+        const rawChoices = Array.isArray(item.choices)
+          ? item.choices.slice(0, 4).map((c) => clampStr(c, 220, ''))
+          : [];
+        const rawChoicesEn = Array.isArray(item.choicesEn)
+          ? item.choicesEn.slice(0, 4).map((c) => clampStr(c, 220, ''))
+          : [];
+        const maxLen = Math.max(rawChoices.length, rawChoicesEn.length, 3);
+        const choices = Array.from({ length: Math.min(maxLen, 3) }, (_, idx) =>
+          rawChoices[idx] || rawChoicesEn[idx] || `Lựa chọn ${idx + 1}`,
+        );
+        const choicesEn = rawChoicesEn.length > 0
+          ? Array.from({ length: choices.length }, (_, idx) => rawChoicesEn[idx] || choices[idx])
+          : undefined;
+        const idxNum = typeof item.correctIndex === 'number' ? Math.floor(item.correctIndex) : 0;
+        const correctIndex = idxNum >= 0 && idxNum < choices.length ? idxNum : 0;
+        return {
+          spokenEn: clampStr(item.spokenEn, 320, ''),
+          promptEn: clampStr(item.promptEn, 240, '') || undefined,
+          promptVi: clampStr(item.promptVi, 240, 'Chọn đáp án đúng với nội dung vừa nghe.'),
+          ...(choicesEn ? { choicesEn } : {}),
+          choices,
+          correctIndex,
+          explanationVi: clampStr(item.explanationVi, 360, ''),
+        };
+      });
+
+      res.json({
+        title: clampStr(parsed.title, 135, topic.trim()),
+        titleVi: clampStr(parsed.titleVi, 135, topic.trim()),
+        contextVi: clampStr(parsed.contextVi, 560, `Chủ đề phản xạ thực tế: ${topic.trim()}`),
+        listeningItems: cleanListeningItems,
+        qaPrompts: parsed.qaPrompts.slice(0, 10),
+        sentenceTasks: parsed.sentenceTasks.slice(0, 10),
+      });
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi tạo chủ đề phản xạ bằng AI.');
+    }
+  });
+
+  function splitIpaSymbols(rawIpa: string): string[] {
+    const cleaned = rawIpa.replace(/[\/\[\]ˈˌ.\s]/g, '').trim();
+    if (!cleaned) return [];
+    const tokens: string[] = [];
+    const multiChar = [
+      'tʃ', 'dʒ', 'eɪ', 'aɪ', 'ɔɪ', 'aʊ', 'oʊ', 'əʊ', 'ɪə', 'eə', 'ʊə',
+      'iː', 'uː', 'ɑː', 'ɔː', 'ɜː', 'ɜr', 'ɑr', 'ɔr', 'ər',
+    ];
+    let i = 0;
+    while (i < cleaned.length) {
+      const two = cleaned.slice(i, i + 2);
+      if (multiChar.includes(two)) {
+        tokens.push(two);
+        i += 2;
+        continue;
+      }
+      const ch = cleaned[i];
+      if (i + 1 < cleaned.length && cleaned[i + 1] === 'ː') {
+        tokens.push(`${ch}ː`);
+        i += 2;
+        continue;
+      }
+      tokens.push(ch);
+      i += 1;
+    }
+    return tokens;
+  }
+
+  function parsePhonemeMap(
+    phonemeMapRaw: unknown,
+    ipa: string,
+    wordStr: string,
+    wordStatus: 'good' | 'wrong' | 'missing',
+  ): Array<{ symbol: string; status: 'correct' | 'wrong' | 'missing' }> {
+    const fallbackStatus: 'correct' | 'wrong' | 'missing' =
+      wordStatus === 'missing' ? 'missing' : wordStatus === 'wrong' ? 'wrong' : 'correct';
+
+    if (typeof phonemeMapRaw === 'string' && phonemeMapRaw.trim()) {
+      const parsed = phonemeMapRaw
+        .split(/[,\s]+/)
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+        .map((entry) => {
+          const eqIdx = entry.lastIndexOf('=');
+          if (eqIdx <= 0) {
+            return { symbol: entry, status: fallbackStatus };
+          }
+          const symbol = entry.slice(0, eqIdx).trim();
+          const code = entry.slice(eqIdx + 1).trim();
+          if (!symbol) return null;
+          const status: 'correct' | 'wrong' | 'missing' =
+            wordStatus === 'missing' || code === '-' || code === 'm' || code === 'missing'
+              ? 'missing'
+              : code === '0' || code === 'x' || code === 'w' || code === 'wrong'
+                ? 'wrong'
+                : 'correct';
+          return { symbol, status };
+        })
+        .filter((p): p is { symbol: string; status: 'correct' | 'wrong' | 'missing' } => Boolean(p && p.symbol));
+
+      if (parsed.length > 0) {
+        return parsed;
+      }
+    }
+
+    return splitIpaSymbols(ipa || wordStr).map((sym) => ({
+      symbol: sym,
+      status: fallbackStatus,
+    }));
+  }
+
+  // 4. Pronunciation Evaluation (Fast Multimodal IPA Phoneme Grading)
+  app.post('/api/ai/pronunciation', async (req: Request, res: Response) => {
+    try {
+      const {
+        targetText,
+        targetIpa = '',
+        audioBase64,
+        mimeType = 'audio/webm',
+        spokenTextFallback,
+        level = 'B1',
+      } = req.body ?? {};
+      if (!targetText) {
+        return res.status(400).json({ error: 'Thiếu câu mẫu cần chấm phát âm.' });
+      }
+      const ai = getAiClient();
+
+      const hasAudio = typeof audioBase64 === 'string' && audioBase64.trim().length > 64;
+      const speechHint = typeof spokenTextFallback === 'string' ? spokenTextFallback.trim() : '';
+      if (!hasAudio && !speechHint) {
+        return res.status(400).json({ error: 'Chưa thu được giọng nói. Vui lòng nói gần micro và thử lại.' });
+      }
+
+      const parts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }> = [];
+      if (hasAudio) {
+        parts.push({
+          inlineData: {
+            mimeType,
+            data: audioBase64,
+          },
+        });
+      }
+
+      const ipaHint = typeof targetIpa === 'string' && targetIpa.trim() ? `\nReference IPA: ${targetIpa.trim()}` : '';
+      const speechHintClause = speechHint
+        ? `\nBrowser live speech-recognition transcript hint (use only to disambiguate faint audio; prioritize what you directly hear in the audio): "${speechHint}"`
+        : '';
+      const instructionPrompt = hasAudio
+        ? `Grade the learner's English audio against target sentence (CEFR ${level}):
+Target: "${targetText}"${ipaHint}${speechHintClause}
+1. Transcribe strictly what you hear as heardText (if audio has speech, transcribe it; only return "" if completely silent).
+2. For EVERY word in Target (in exact order), evaluate:
+   - status: "good" | "wrong" | "missing" ("missing" if skipped/inaudible)
+   - ipa: standard IPA (e.g. "/wɜːrkt/")
+   - spokenIpa: learner's IPA if wrong/missing ("" if good)
+   - phonemeMap: compact comma-separated IPA phonemes with status code: "=1" (correct), "=0" (wrong), "=-" (missing/omitted), e.g. "w=1,ɜːr=1,k=0,t=-".
+   - tipVi: ultra-short Vietnamese fix ONLY if status !== "good" ("" if good).
+3. Keep summaryVi (1-2 short Vietnamese sentences) and phoneticFixesVi (1 concise tip) brief.`
+        : `Learner practiced "${targetText}" via recognized speech "${speechHint}" (CEFR ${level}). Evaluate word/IPA accuracy, phonemeMap ("sym=1|0|-"), heardText, and brief Vietnamese tips.`;
+
+      parts.push({ text: instructionPrompt });
+
+      const requestConfig = {
+        systemInstruction:
+          'Fast, strict English IPA pronunciation scorer for Vietnamese learners. Output ultra-compact JSON. For phonemeMap use "sym=1" (correct), "sym=0" (wrong), "sym=-" (missing) separated by commas. Keep tipVi "" for good words.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            score: { type: Type.INTEGER },
+            ipaAccuracyPercent: { type: Type.INTEGER },
+            fluencyScore: { type: Type.INTEGER },
+            intonationScore: { type: Type.INTEGER },
+            heardText: { type: Type.STRING },
+            summaryVi: { type: Type.STRING },
+            phoneticFixesVi: { type: Type.STRING },
+            words: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  word: { type: Type.STRING },
+                  status: { type: Type.STRING },
+                  ipa: { type: Type.STRING },
+                  spokenIpa: { type: Type.STRING },
+                  phonemeMap: { type: Type.STRING },
+                  tipVi: { type: Type.STRING },
+                },
+                required: ['word', 'status', 'ipa', 'spokenIpa', 'phonemeMap', 'tipVi'],
+              },
+            },
+          },
+          required: [
+            'score',
+            'ipaAccuracyPercent',
+            'fluencyScore',
+            'intonationScore',
+            'heardText',
+            'summaryVi',
+            'phoneticFixesVi',
+            'words',
+          ],
+        },
+      };
+
+      const callFastPronunciation = async () => {
+        const attempts: Array<{ model: string; delayMs: number; timeoutMs: number; thinkingLow?: boolean }> = [
+          { model: 'gemini-3.1-flash-lite', delayMs: 0, timeoutMs: 12000 },
+          { model: 'gemini-3.1-flash-lite', delayMs: 450, timeoutMs: 13000 },
+          { model: 'gemini-4-hydrogen', delayMs: 0, timeoutMs: 16000, thinkingLow: true },
+          { model: 'gemini-3.1-flash-lite', delayMs: 900, timeoutMs: 15000 },
+        ];
+        let lastErr: unknown;
+        for (const step of attempts) {
+          if (step.delayMs > 0) await sleep(step.delayMs);
+          try {
+            return await withTimeout(
+              ai.models.generateContent({
+                model: step.model,
+                contents: { parts },
+                config: step.thinkingLow
+                  ? { ...requestConfig, thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : requestConfig,
+              }),
+              step.timeoutMs,
+            );
+          } catch (err) {
+            lastErr = err;
+            if (!isRetryableAiError(err)) throw err;
+          }
+        }
+        throw lastErr;
+      };
+
+      const response = await callFastPronunciation();
+
+      const parsed = safeJsonParse<Record<string, unknown> | null>(response.text, null);
+      if (!parsed) {
+        return res.status(502).json({ error: 'Không thể phân tích kết quả phát âm.' });
+      }
+
+      const rawWords = Array.isArray(parsed.words) ? (parsed.words as Array<Record<string, unknown>>) : [];
+      let totalPhonemes = 0;
+      let correctPhonemes = 0;
+
+      const normalizedWords = rawWords.map((w) => {
+        const wordStr = typeof w.word === 'string' ? w.word : '';
+        const rawStatus = typeof w.status === 'string' ? w.status.toLowerCase() : 'good';
+        const status: 'good' | 'wrong' | 'missing' =
+          rawStatus === 'missing'
+            ? 'missing'
+            : rawStatus === 'wrong' || rawStatus === 'needs_work'
+              ? 'wrong'
+              : 'good';
+        const ipa = typeof w.ipa === 'string' ? w.ipa.trim() : '';
+        const spokenIpa = typeof w.spokenIpa === 'string' ? w.spokenIpa.trim() : '';
+        const tipVi = typeof w.tipVi === 'string' ? w.tipVi.trim() : '';
+
+        const phonemes = parsePhonemeMap(w.phonemeMap, ipa, wordStr, status);
+
+        for (const p of phonemes) {
+          totalPhonemes += 1;
+          if (p.status === 'correct') correctPhonemes += 1;
+        }
+
+        return {
+          word: wordStr,
+          status,
+          ipa,
+          spokenIpa,
+          tipVi,
+          phonemes,
+        };
+      });
+
+      const computedIpaPct = totalPhonemes > 0 ? Math.round((correctPhonemes / totalPhonemes) * 100) : null;
+      const aiIpaPct =
+        typeof parsed.ipaAccuracyPercent === 'number'
+          ? Math.max(0, Math.min(100, Math.round(parsed.ipaAccuracyPercent)))
+          : null;
+      const baseScore = typeof parsed.score === 'number' ? Math.max(0, Math.min(100, Math.round(parsed.score))) : 0;
+      const ipaAccuracyPercent = computedIpaPct ?? aiIpaPct ?? baseScore;
+
+      res.json({
+        score: baseScore || ipaAccuracyPercent,
+        ipaAccuracyPercent,
+        fluencyScore: typeof parsed.fluencyScore === 'number' ? parsed.fluencyScore : 0,
+        intonationScore: typeof parsed.intonationScore === 'number' ? parsed.intonationScore : 0,
+        heardText: typeof parsed.heardText === 'string' ? parsed.heardText : '',
+        summaryVi: typeof parsed.summaryVi === 'string' ? parsed.summaryVi : '',
+        phoneticFixesVi: typeof parsed.phoneticFixesVi === 'string' ? parsed.phoneticFixesVi : '',
+        words: normalizedWords,
+      });
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi phân tích phát âm.');
+    }
+  });
+
+  // 5. Roleplay Turn (Audio or Text -> Transcribe + Coaching + In-Character Reply)
+  app.post('/api/ai/roleplay/turn', async (req: Request, res: Response) => {
+    try {
+      const {
+        scenarioTitle,
+        level = 'B1',
+        userRole,
+        aiRole,
+        history = [],
+        audioBase64,
+        mimeType = 'audio/webm',
+        userText,
+        spokenTextFallback,
+        languageMode = 'bilingual',
+      } = req.body ?? {};
+
+      const hasAudio = typeof audioBase64 === 'string' && audioBase64.trim().length > 64;
+      const speechHint = typeof spokenTextFallback === 'string' ? spokenTextFallback.trim() : '';
+      const typedText = typeof userText === 'string' ? userText.trim() : '';
+
+      if (!hasAudio && !typedText && !speechHint) {
+        return res.status(400).json({ error: 'Chưa thu được giọng nói hoặc câu trả lời. Vui lòng nói gần micro hơn hoặc nhập câu.' });
+      }
+      const ai = getAiClient();
+
+      const parts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }> = [];
+      if (hasAudio) {
+        parts.push({ inlineData: { mimeType, data: audioBase64 } });
+      }
+
+      const historySummary = Array.isArray(history)
+        ? history.map((m: { speaker: string; text: string }) => `${m.speaker}: ${m.text}`).join('\n')
+        : '';
+
+      const modeNote =
+        languageMode === 'english_only'
+          ? 'Language mode is ENGLISH ONLY: write coachingVi in crisp simple English so the learner stays immersed, keep betterAlternativeEn natural, and respond strictly in English.'
+          : 'Evaluate their turn concisely in Vietnamese (coachingVi), provide Vietnamese translation (aiReplyVi), and suggest a slightly more natural alternative (betterAlternativeEn).';
+
+      const userTurnInstruction = hasAudio
+        ? `Transcribe what the user just said in the audio as userTranscript${speechHint ? ` (browser speech recognition hint: "${speechHint}" — trust the audio first, use hint if faint)` : ''}. Never return an empty userTranscript if speech is audible.`
+        : `The user just said/typed: "${typedText || speechHint}". Use this as userTranscript.`;
+
+      parts.push({
+        text: `Roleplay scenario: "${scenarioTitle}" (Level ${level}).
+User role: ${userRole}. Your AI role: ${aiRole}.
+Conversation so far:
+${historySummary || '(Start of conversation)'}
+
+${userTurnInstruction}
+${modeNote} Respond naturally in-character as ${aiRole} matching CEFR ${level}.`,
+      });
+
+      const roleplayConfig = {
+        systemInstruction:
+          'You stay naturally in character while providing concise micro-coaching for the user turn.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            userTranscript: { type: Type.STRING },
+            turnScore: { type: Type.INTEGER },
+            coachingVi: { type: Type.STRING },
+            betterAlternativeEn: { type: Type.STRING },
+            aiReplyEn: { type: Type.STRING },
+            aiReplyVi: { type: Type.STRING },
+            suggestedUserHintEn: { type: Type.STRING },
+          },
+          required: [
+            'userTranscript',
+            'turnScore',
+            'coachingVi',
+            'betterAlternativeEn',
+            'aiReplyEn',
+            'aiReplyVi',
+            'suggestedUserHintEn',
+          ],
+        },
+      };
+
+      const callRoleplayTurn = async () => {
+        const attempts: Array<{ model: string; delayMs: number; timeoutMs: number; thinkingLow?: boolean }> = [
+          { model: 'gemini-3.1-flash-lite', delayMs: 0, timeoutMs: 14000 },
+          { model: 'gemini-3.1-flash-lite', delayMs: 500, timeoutMs: 15000 },
+          { model: 'gemini-4-hydrogen', delayMs: 0, timeoutMs: 18000, thinkingLow: true },
+          { model: 'gemini-3.1-flash-lite', delayMs: 900, timeoutMs: 16000 },
+        ];
+        let lastErr: unknown;
+        for (const step of attempts) {
+          if (step.delayMs > 0) await sleep(step.delayMs);
+          try {
+            return await withTimeout(
+              ai.models.generateContent({
+                model: step.model,
+                contents: { parts },
+                config: step.thinkingLow
+                  ? { ...roleplayConfig, thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : roleplayConfig,
+              }),
+              step.timeoutMs,
+            );
+          } catch (err) {
+            lastErr = err;
+            if (!isRetryableAiError(err)) throw err;
+          }
+        }
+        throw lastErr;
+      };
+
+      const response = await callRoleplayTurn();
+
+      const parsed = safeJsonParse<Record<string, unknown> | null>(response.text, null);
+      if (!parsed) {
+        return res.status(502).json({ error: 'Không thể xử lý lượt nhập vai.' });
+      }
+      if (typeof parsed.userTranscript !== 'string' || !parsed.userTranscript.trim()) {
+        parsed.userTranscript = typedText || speechHint || '';
+      }
+      res.json(parsed);
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi xử lý hội thoại nhập vai.');
+    }
+  });
+
+  // 6. Roleplay Final Communication Rubric Evaluation
+  app.post('/api/ai/roleplay/evaluate', async (req: Request, res: Response) => {
+    try {
+      const { scenarioTitle, level = 'B1', userRole, turns = [] } = req.body ?? {};
+      const ai = getAiClient();
+
+      const transcriptText = Array.isArray(turns)
+        ? turns.map((t: { speaker: string; text: string }) => `${t.speaker}: ${t.text}`).join('\n')
+        : '';
+
+      const response = await generateWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: `Evaluate the learner's overall English communication performance in roleplay "${scenarioTitle}" (Level ${level}, user played ${userRole}):
+${transcriptText}
+
+Score 0-100 across: overallScore, pronunciation, fluency, vocabulary, grammar.
+Provide clear bilingual Vietnamese feedback: strengthsVi, improvementsVi, nextGoalVi, AND extract up to 4 concrete mistakes from the learner's turns as "mistakes" ({ userSentence, correctionEn, explanationVi, category: "grammar" | "vocabulary" | "pronunciation" }). If the learner made zero errors, suggest 1 subtle native-level upgrade.`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction: 'You are an encouraging yet rigorous English communication assessor for Vietnamese learners.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              overallScore: { type: Type.INTEGER },
+              pronunciation: { type: Type.INTEGER },
+              fluency: { type: Type.INTEGER },
+              vocabulary: { type: Type.INTEGER },
+              grammar: { type: Type.INTEGER },
+              summaryVi: { type: Type.STRING },
+              strengthsVi: { type: Type.ARRAY, items: { type: Type.STRING } },
+              improvementsVi: { type: Type.ARRAY, items: { type: Type.STRING } },
+              nextGoalVi: { type: Type.STRING },
+              mistakes: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    userSentence: { type: Type.STRING },
+                    correctionEn: { type: Type.STRING },
+                    explanationVi: { type: Type.STRING },
+                    category: { type: Type.STRING },
+                  },
+                  required: ['userSentence', 'correctionEn', 'explanationVi', 'category'],
+                },
+              },
+            },
+            required: [
+              'overallScore',
+              'pronunciation',
+              'fluency',
+              'vocabulary',
+              'grammar',
+              'summaryVi',
+              'strengthsVi',
+              'improvementsVi',
+              'nextGoalVi',
+              'mistakes',
+            ],
+          },
+        },
+      });
+
+      const parsed = safeJsonParse<Record<string, unknown> | null>(response.text, null);
+      if (!parsed) {
+        return res.status(502).json({ error: 'Không thể chấm điểm tổng kết hội thoại.' });
+      }
+      res.json({
+        overallScore: typeof parsed.overallScore === 'number' ? parsed.overallScore : 75,
+        pronunciation: typeof parsed.pronunciation === 'number' ? parsed.pronunciation : 75,
+        fluency: typeof parsed.fluency === 'number' ? parsed.fluency : 75,
+        vocabulary: typeof parsed.vocabulary === 'number' ? parsed.vocabulary : 75,
+        grammar: typeof parsed.grammar === 'number' ? parsed.grammar : 75,
+        summaryVi: typeof parsed.summaryVi === 'string' ? parsed.summaryVi : '',
+        strengthsVi: Array.isArray(parsed.strengthsVi) ? parsed.strengthsVi : [],
+        improvementsVi: Array.isArray(parsed.improvementsVi) ? parsed.improvementsVi : [],
+        nextGoalVi: typeof parsed.nextGoalVi === 'string' ? parsed.nextGoalVi : '',
+        mistakes: Array.isArray(parsed.mistakes) ? parsed.mistakes : [],
+      });
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi chấm điểm hội thoại.');
+    }
+  });
+
+  // 6b. Generate Complete Structured Lesson (Flow 2: Intro -> Vocab -> Expressions -> Dialogue -> Quiz -> Roleplay)
+  app.post('/api/ai/generate-lesson', async (req: Request, res: Response) => {
+    try {
+      const {
+        categoryId,
+        categoryTitleVi,
+        topicId,
+        titleEn,
+        titleVi,
+        summaryVi,
+        level = 'B1',
+      } = req.body ?? {};
+      if (!titleEn || !topicId) {
+        return res.status(400).json({ error: 'Thiếu thông tin chủ đề bài học.' });
+      }
+
+      const lessonKey = `${String(topicId)}_${String(level)}`;
+      if (structuredLessonCache.has(lessonKey)) {
+        return res.json(structuredLessonCache.get(lessonKey));
+      }
+
+      const ai = getAiClient();
+
+      const LESSON_SPECS: Record<
+        string,
+        {
+          dialogueLines: number;
+          vocabCount: number;
+          exprCount: number;
+          quizCount: number;
+          depthGuide: string;
+        }
+      > = {
+        A1: {
+          dialogueLines: 10,
+          vocabCount: 6,
+          exprCount: 5,
+          quizCount: 5,
+          depthGuide:
+            'Beginner practical survival English: short, natural everyday sentences (6-12 words per turn), high-frequency daily words, clear polite questions & answers.',
+        },
+        A2: {
+          dialogueLines: 14,
+          vocabCount: 6,
+          exprCount: 5,
+          quizCount: 5,
+          depthGuide:
+            'Elementary real-world communication: natural back-and-forth exchanges (8-14 words per turn) with clarifying follow-up questions and practical resolution.',
+        },
+        B1: {
+          dialogueLines: 16,
+          vocabCount: 7,
+          exprCount: 6,
+          quizCount: 5,
+          depthGuide:
+            'Intermediate everyday & workplace communication: realistic turns (10-17 words per turn) using practical phrasal verbs, common collocations, and polite requests.',
+        },
+        B2: {
+          dialogueLines: 18,
+          vocabCount: 8,
+          exprCount: 6,
+          quizCount: 6,
+          depthGuide:
+            'Upper-intermediate professional/real-life fluency: detailed realistic exchanges (12-20 words per turn) with natural hedging, clarification, and practical native chunks.',
+        },
+        C1: {
+          dialogueLines: 20,
+          vocabCount: 8,
+          exprCount: 7,
+          quizCount: 6,
+          depthGuide:
+            'Advanced real-world mastery: authentic nuanced exchanges (14-24 words per turn) featuring diplomatic framing, persuasive negotiation, and idiomatic chunks.',
+        },
+      };
+
+      const spec = LESSON_SPECS[String(level)] || LESSON_SPECS.B1;
+      const topicDesc = `"${titleEn}" (${titleVi || ''}) in category "${categoryTitleVi || categoryId || 'General'}" at CEFR level "${level}"`;
+      const contextLine = summaryVi || 'Real-life practical communication scenario.';
+
+      // Single consolidated AI request halves quota consumption and minimizes rate-limit/503 failure surface.
+      const response = await generateWithRetry(
+        ai,
+        {
+          model: 'gemini-4-hydrogen',
+          contents: `Generate a complete, practical structured English lesson for Vietnamese learners on ${topicDesc}.
+Context brief: ${contextLine}
+
+Strict requirements:
+1. Real-world applicability ONLY: authentic modern spoken English used in real-life daily, service, or workplace situations—never stiff textbook English.
+2. introVi: 2 crisp Vietnamese sentences explaining the situation and why it matters.
+3. objectivesVi: 3 concrete practical learning outcomes in Vietnamese.
+4. vocabulary: EXACTLY ${spec.vocabCount} practical words/collocations essential for this situation (word, ipa, partOfSpeech, meaningVi, exampleEn, exampleVi).
+5. expressions: EXACTLY ${spec.exprCount} high-utility spoken chunks native speakers say in this situation (phrase, meaningVi, usageNoteVi, exampleEn).
+6. dialogue: EXACTLY ${spec.dialogueLines} alternating lines (${spec.depthGuide}). Keep ipa concise (key words/chunks) and focusPhoneme 1 short Vietnamese tip.
+7. userRole, aiRole, openingAiLine, openingAiLineVi for the follow-up AI roleplay.
+8. quiz: EXACTLY ${spec.quizCount} practical multiple-choice questions testing vocabulary/expressions from this lesson (questionVi, questionEn, 3 choices, correctIndex 0..2, explanationVi).`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            systemInstruction:
+              'You are an expert bilingual English-Vietnamese curriculum architect. Output compact valid JSON matching the exact schema.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                introVi: { type: Type.STRING },
+                objectivesVi: { type: Type.ARRAY, items: { type: Type.STRING } },
+                vocabulary: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      word: { type: Type.STRING },
+                      ipa: { type: Type.STRING },
+                      partOfSpeech: { type: Type.STRING },
+                      meaningVi: { type: Type.STRING },
+                      exampleEn: { type: Type.STRING },
+                      exampleVi: { type: Type.STRING },
+                    },
+                    required: ['word', 'ipa', 'partOfSpeech', 'meaningVi', 'exampleEn', 'exampleVi'],
+                  },
+                },
+                expressions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      phrase: { type: Type.STRING },
+                      meaningVi: { type: Type.STRING },
+                      usageNoteVi: { type: Type.STRING },
+                      exampleEn: { type: Type.STRING },
+                    },
+                    required: ['phrase', 'meaningVi', 'usageNoteVi', 'exampleEn'],
+                  },
+                },
+                dialogue: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      speaker: { type: Type.STRING },
+                      en: { type: Type.STRING },
+                      vi: { type: Type.STRING },
+                      ipa: { type: Type.STRING },
+                      focusPhoneme: { type: Type.STRING },
+                    },
+                    required: ['speaker', 'en', 'vi', 'ipa', 'focusPhoneme'],
+                  },
+                },
+                userRole: { type: Type.STRING },
+                aiRole: { type: Type.STRING },
+                openingAiLine: { type: Type.STRING },
+                openingAiLineVi: { type: Type.STRING },
+                quiz: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      questionVi: { type: Type.STRING },
+                      questionEn: { type: Type.STRING },
+                      choices: { type: Type.ARRAY, items: { type: Type.STRING } },
+                      correctIndex: { type: Type.INTEGER },
+                      explanationVi: { type: Type.STRING },
+                    },
+                    required: ['questionVi', 'questionEn', 'choices', 'correctIndex', 'explanationVi'],
+                  },
+                },
+              },
+              required: [
+                'introVi',
+                'objectivesVi',
+                'vocabulary',
+                'expressions',
+                'dialogue',
+                'userRole',
+                'aiRole',
+                'openingAiLine',
+                'openingAiLineVi',
+                'quiz',
+              ],
+            },
+          },
+        },
+        { timeoutMs: 34000 },
+      );
+
+      const parsed = safeJsonParse<Record<string, unknown> | null>(response.text, null);
+      if (
+        !parsed ||
+        !Array.isArray(parsed.dialogue) ||
+        parsed.dialogue.length === 0 ||
+        !Array.isArray(parsed.vocabulary) ||
+        !Array.isArray(parsed.expressions) ||
+        !Array.isArray(parsed.quiz)
+      ) {
+        return res.status(502).json({ error: 'Không thể biên soạn bài học từ AI. Vui lòng thử lại.' });
+      }
+
+      const lessonPayload = {
+        lessonKey,
+        categoryId,
+        topicId,
+        titleEn,
+        titleVi: titleVi || titleEn,
+        level,
+        ...parsed,
+      };
+      if (structuredLessonCache.size >= 100) {
+        const oldestKey = structuredLessonCache.keys().next().value;
+        if (oldestKey) structuredLessonCache.delete(oldestKey);
+      }
+      structuredLessonCache.set(lessonKey, lessonPayload);
+      res.json(lessonPayload);
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi tạo bài học theo chủ đề.');
+    }
+  });
+
+  // 6c. Placement Test Speaking Mini-Check
+  app.post('/api/ai/placement-speaking', async (req: Request, res: Response) => {
+    try {
+      const { promptEn, audioBase64, mimeType = 'audio/webm', textFallback } = req.body ?? {};
+      if (!audioBase64 && !textFallback) {
+        return res.status(400).json({ error: 'Thiếu câu trả lời phần nói.' });
+      }
+      const ai = getAiClient();
+      const parts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }> = [];
+      if (audioBase64) {
+        parts.push({ inlineData: { mimeType, data: audioBase64 } });
+      }
+      parts.push({
+        text: `Assess this learner's English speaking sample for placement estimation.
+Prompt: "${promptEn}"
+${audioBase64 ? 'Listen to audio and transcribe it as transcript.' : `Text response: "${textFallback}"`}
+Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provide brief feedbackVi in Vietnamese.`,
+      });
+
+      const response = await generateWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: { parts },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction: 'You estimate CEFR speaking level fairly and encouragingly for Vietnamese learners.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              transcript: { type: Type.STRING },
+              estimatedLevel: { type: Type.STRING },
+              score: { type: Type.INTEGER },
+              feedbackVi: { type: Type.STRING },
+            },
+            required: ['transcript', 'estimatedLevel', 'score', 'feedbackVi'],
+          },
+        },
+      });
+
+      const parsed = safeJsonParse(response.text, null);
+      if (!parsed) {
+        return res.status(502).json({ error: 'Không thể đánh giá phần nói.' });
+      }
+      res.json(parsed);
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi đánh giá phần nói Placement Test.');
+    }
+  });
+
+  // 7. Gemini Text-to-Speech (gemini-3.8-flash-lite-tts -> WAV base64) with LRU cache & 3-RPM throttle
+  const ttsAudioCache = new Map<string, string>();
+  const ttsRecentCallMs: number[] = [];
+  let ttsCooldownUntilMs = 0;
+
+  app.post('/api/ai/tts', async (req: Request, res: Response) => {
+    try {
+      const { text, voiceName = 'Kore', style = 'Clear, natural native English speaker' } = req.body ?? {};
+      if (!text || typeof text !== 'string') {
+        return res.status(400).json({ error: 'Thiếu văn bản để đọc.' });
+      }
+      const cleanText = text.trim().slice(0, 1200);
+      if (!cleanText) {
+        return res.status(400).json({ error: 'Thiếu văn bản để đọc.' });
+      }
+
+      const cacheKey = `${voiceName}:${cleanText}`;
+      const cached = ttsAudioCache.get(cacheKey);
+      if (cached) {
+        // Refresh LRU order
+        ttsAudioCache.delete(cacheKey);
+        ttsAudioCache.set(cacheKey, cached);
+        return res.json({ audioBase64: cached, mimeType: 'audio/wav' });
+      }
+
+      const now = Date.now();
+      while (ttsRecentCallMs.length > 0 && now - ttsRecentCallMs[0] > 62000) {
+        ttsRecentCallMs.shift();
+      }
+
+      // Free tier allows 3 RPM on gemini-3.8-flash-lite-tts; fall back gracefully instead of triggering 429 errors
+      if (now < ttsCooldownUntilMs || ttsRecentCallMs.length >= 3) {
+        return res.json({ audioBase64: null, useBrowserTts: true });
+      }
+
+      ttsRecentCallMs.push(now);
+      const ai = getAiClient('v1beta');
+
+      const response = await generateWithRetry(
+        ai,
+        {
+          model: 'gemini-3.8-flash-lite-tts',
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: cleanText,
+                  speechMetadata: { style },
+                },
+              ],
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName },
+              },
+            },
+          },
+        },
+        { allowLiteFallback: false, maxAttempts: 1, timeoutMs: 18000 },
+      );
+
+      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (!base64Audio) {
+        return res.json({ audioBase64: null, useBrowserTts: true });
+      }
+
+      if (ttsAudioCache.size >= 250) {
+        const oldestKey = ttsAudioCache.keys().next().value;
+        if (oldestKey) ttsAudioCache.delete(oldestKey);
+      }
+      ttsAudioCache.set(cacheKey, base64Audio);
+      return res.json({ audioBase64: base64Audio, mimeType: 'audio/wav' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '');
+      const retryMatch = msg.match(/retry in\s+(\d+(?:\.\d+)?)s/i);
+      const retrySec = retryMatch ? Math.min(60, Math.max(8, Math.ceil(Number(retryMatch[1])))) : 20;
+      if (isRetryableAiError(err)) {
+        ttsCooldownUntilMs = Date.now() + retrySec * 1000;
+        return res.json({ audioBase64: null, useBrowserTts: true });
+      }
+      sendAiError(res, err, 'Lỗi tạo giọng đọc mẫu.');
+    }
+  });
+
+  // 8. YouTube / Spotify Shadowing Script & Synced Subtitles Builder
+  app.post('/api/ai/shadowing-script', async (req: Request, res: Response) => {
+    try {
+      const { title, sourceType = 'youtube', sourceUrl = '', rawText = '', level = 'B1' } = req.body ?? {};
+      const ai = getAiClient();
+
+      const youtubeVideoId =
+        sourceType === 'youtube' && typeof sourceUrl === 'string' && sourceUrl.trim()
+          ? extractYoutubeVideoId(sourceUrl)
+          : null;
+
+      if (sourceType === 'youtube' && !rawText.trim() && !youtubeVideoId) {
+        return res.status(400).json({
+          error: 'Link YouTube chưa đúng định dạng video (VD: youtube.com/watch?v=... hoặc youtu.be/...).',
+        });
+      }
+
+      let fetchedMeta: { title: string; authorName: string } | null = null;
+      if (sourceType === 'youtube' && typeof sourceUrl === 'string' && sourceUrl.trim()) {
+        fetchedMeta = await fetchYoutubeVideoMetadata(sourceUrl);
+      }
+
+      const genericPlaceholderTitles = new Set(['youtube english lesson', 'spotify english podcast', 'custom media lesson', '']);
+      const rawTitleStr = typeof title === 'string' ? title.trim() : '';
+      const resolvedTitle =
+        (!genericPlaceholderTitles.has(rawTitleStr.toLowerCase()) ? rawTitleStr : '') ||
+        fetchedMeta?.title ||
+        rawTitleStr ||
+        'Daily Spoken English';
+      const channelHint = fetchedMeta?.authorName ? ` from YouTube channel "${fetchedMeta.authorName}"` : '';
+
+      const responseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          lessonTitle: { type: Type.STRING },
+          lines: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                startSec: { type: Type.NUMBER },
+                endSec: { type: Type.NUMBER },
+                en: { type: Type.STRING },
+                vi: { type: Type.STRING },
+                ipa: { type: Type.STRING },
+              },
+              required: ['startSec', 'endSec', 'en', 'vi', 'ipa'],
+            },
+          },
+        },
+        required: ['lessonTitle', 'lines'],
+      };
+
+      const response = rawText.trim()
+        ? await generateWithRetry(ai, {
+            model: 'gemini-4-hydrogen',
+            contents: `Take this pasted transcript/lyrics and structure it into 8 to 20 clean shadowing lines with sequential timestamps (startSec, endSec in seconds, realistic speaking duration), accurate IPA, and natural Vietnamese translation:
+Title: "${resolvedTitle}"${channelHint} (${sourceType}, Level ${level})
+Transcript:
+${rawText.slice(0, 6000)}`,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              systemInstruction:
+                'You structure authentic English shadowing and dictation scripts with clean timing, IPA, and Vietnamese translations. Keep the English text faithful to the input transcript.',
+              responseMimeType: 'application/json',
+              responseSchema,
+            },
+          })
+        : youtubeVideoId
+          ? await generateWithRetry(
+              ai,
+              {
+                model: 'gemini-3.1-flash-lite',
+                contents: [
+                  {
+                    role: 'user',
+                    parts: [
+                      {
+                        fileData: {
+                          fileUri: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+                        },
+                        videoMetadata: {
+                          startOffset: '0s',
+                          endOffset: '120s',
+                          fps: 0.25,
+                        },
+                      },
+                      {
+                        text: `Watch and listen carefully to this exact YouTube video ("${resolvedTitle}"${channelHint}).
+Extract a VERBATIM English shadowing & dictation transcript covering the first 12 to 20 meaningful spoken sentences/segments from the video audio (or the core opening spoken section up to ~2 minutes).
+
+CRITICAL ACCURACY RULES:
+1. "en" MUST be the EXACT verbatim spoken English words from the video audio. NEVER invent dialogue, NEVER paraphrase, and NEVER make up lines from the title alone.
+2. "startSec" and "endSec" MUST be real numeric timestamps in TOTAL SECONDS (e.g., 3.2 to 6.5, or 75.0 for 1 minute 15 seconds — NEVER MM.SS like 1.15). If there is an intro music/title pause before speech starts, set line 1 "startSec" to when speech truly begins.
+3. Keep timestamps strictly ascending without overlaps.
+4. Provide accurate IPA ("ipa") for each spoken sentence and natural Vietnamese translation ("vi").
+5. Keep "lessonTitle" concise and faithful to "${resolvedTitle}".`,
+                      },
+                    ],
+                  },
+                ],
+                config: {
+                  systemInstruction:
+                    'You are a strict verbatim video transcription and bilingual English-Vietnamese shadowing coach. Only output exact spoken dialogue/narration actually heard in the video with accurate second timestamps.',
+                  responseMimeType: 'application/json',
+                  responseSchema,
+                },
+              },
+              { allowLiteFallback: false, timeoutMs: 45000 },
+            )
+          : await generateWithRetry(ai, {
+              model: 'gemini-4-hydrogen',
+              contents: `Generate a realistic, practical 10-line English spoken dialogue or story segment for Shadowing & Dictation practice based on this ${sourceType} audio:
+Title / Topic: "${resolvedTitle}" (CEFR level ${level}).
+Include sequential timestamps (startSec, endSec starting from 0, ~4-7s per line), accurate IPA, and natural Vietnamese translation.`,
+              config: {
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                systemInstruction:
+                  'You structure authentic English shadowing and dictation scripts with clean timing, IPA, and Vietnamese translations.',
+                responseMimeType: 'application/json',
+                responseSchema,
+              },
+            });
+
+      const parsed = safeJsonParse<{ lessonTitle?: string; lines?: unknown[] } | null>(response.text, null);
+      if (!parsed || !Array.isArray(parsed.lines) || parsed.lines.length === 0) {
+        return res.status(502).json({ error: 'Không thể trích xuất phụ đề chuẩn từ video này.' });
+      }
+
+      const normalizedLines = parsed.lines
+        .map((item) => {
+          const raw = item as Record<string, unknown>;
+          const en = clampStr(raw.en, 320, '');
+          if (!en) return null;
+          const vi = clampStr(raw.vi, 420, en);
+          const ipa = clampStr(raw.ipa, 320, '');
+          const start = Math.max(0, Number(raw.startSec) || 0);
+          const endRaw = Number(raw.endSec);
+          const fallbackDur = Math.max(2.2, Math.min(8, en.split(/\s+/).length * 0.45 + 1));
+          const end = Number.isFinite(endRaw) && endRaw > start + 0.4 ? endRaw : start + fallbackDur;
+          return {
+            startSec: Number(start.toFixed(1)),
+            endSec: Number(end.toFixed(1)),
+            en,
+            vi,
+            ipa,
+          };
+        })
+        .filter((x): x is { startSec: number; endSec: number; en: string; vi: string; ipa: string } => Boolean(x))
+        .slice(0, 40);
+
+      for (let i = 1; i < normalizedLines.length; i += 1) {
+        if (normalizedLines[i].startSec < normalizedLines[i - 1].startSec) {
+          normalizedLines[i].startSec = normalizedLines[i - 1].endSec;
+        }
+        if (normalizedLines[i - 1].endSec > normalizedLines[i].startSec) {
+          normalizedLines[i - 1].endSec = normalizedLines[i].startSec;
+        }
+        if (normalizedLines[i].endSec <= normalizedLines[i].startSec + 0.3) {
+          normalizedLines[i].endSec = Number((normalizedLines[i].startSec + 2.5).toFixed(1));
+        }
+      }
+
+      if (normalizedLines.length === 0) {
+        return res.status(502).json({ error: 'Video không có lời thoại tiếng Anh rõ ràng để tạo phụ đề.' });
+      }
+
+      res.json({
+        lessonTitle: clampStr(parsed.lessonTitle || resolvedTitle, 155, resolvedTitle),
+        channelName: fetchedMeta?.authorName || '',
+        lines: normalizedLines,
+      });
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi xử lý phụ đề Media Shadowing.');
+    }
+  });
+
+  // 8b. Shadowing & Dictation Lesson AI Q&A Tutor
+  app.post('/api/ai/shadowing-qa', async (req: Request, res: Response) => {
+    try {
+      const {
+        lessonTitle,
+        level = 'B1',
+        transcriptLines = [],
+        question = '',
+        history = [],
+        audioBase64,
+        mimeType = 'audio/webm',
+      } = req.body ?? {};
+
+      if (!question && !audioBase64) {
+        return res.status(400).json({ error: 'Vui lòng nhập hoặc nói câu hỏi về bài học.' });
+      }
+
+      const ai = getAiClient();
+      const transcriptStr = Array.isArray(transcriptLines)
+        ? transcriptLines
+            .slice(0, 20)
+            .map((l: { en?: string; vi?: string }, i: number) => `${i + 1}. "${l.en || ''}" (${l.vi || ''})`)
+            .join('\n')
+        : '';
+
+      const historyStr = Array.isArray(history)
+        ? history
+            .slice(-6)
+            .map((h: { role: string; text: string }) => `${h.role === 'ai' ? 'Tutor' : 'Learner'}: ${h.text}`)
+            .join('\n')
+        : '';
+
+      const parts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }> = [];
+      if (audioBase64) {
+        parts.push({ inlineData: { mimeType, data: audioBase64 } });
+      }
+
+      parts.push({
+        text: `You are coaching a Vietnamese learner studying this Shadowing & Dictation English lesson:
+Lesson: "${lessonTitle || 'English Lesson'}" (CEFR ${level})
+Transcript:
+${transcriptStr}
+
+Recent Q&A conversation:
+${historyStr}
+
+${
+  audioBase64
+    ? 'Listen to the learner spoken question (in Vietnamese or English), transcribe it as userQuestionTranscript, and answer clearly.'
+    : `Learner question: "${question}" (use this exact text as userQuestionTranscript).`
+}
+
+Respond in clear, encouraging Vietnamese with concrete English examples from/extending the lesson:
+- answerVi: thorough yet concise explanation directly addressing the learner's question (vocabulary nuance, grammar structure, connected speech/linking, or practical usage).
+- keyTakeawaysVi: 2 to 3 crisp bullet takeaways in Vietnamese.
+- exampleEn: 1 practical real-world English sentence applying the point discussed.
+- exampleVi: Vietnamese translation of exampleEn.
+- suggestedFollowUpQuestions: 2 short follow-up questions in Vietnamese the learner might want to ask next about this lesson.`,
+      });
+
+      const response = await generateWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: { parts },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction:
+            'You are a patient, insightful bilingual English-Vietnamese coach specializing in shadowing, listening dictation, connected speech, and practical vocabulary nuance.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              userQuestionTranscript: { type: Type.STRING },
+              answerVi: { type: Type.STRING },
+              keyTakeawaysVi: { type: Type.ARRAY, items: { type: Type.STRING } },
+              exampleEn: { type: Type.STRING },
+              exampleVi: { type: Type.STRING },
+              suggestedFollowUpQuestions: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: [
+              'userQuestionTranscript',
+              'answerVi',
+              'keyTakeawaysVi',
+              'exampleEn',
+              'exampleVi',
+              'suggestedFollowUpQuestions',
+            ],
+          },
+        },
+      });
+
+      const parsed = safeJsonParse(response.text, null);
+      if (!parsed) {
+        return res.status(502).json({ error: 'Không thể phân tích câu hỏi về bài học.' });
+      }
+      res.json(parsed);
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi hỏi đáp AI về bài học Shadowing.');
+    }
+  });
+
+  // 8c. Fetch Live YouTube Channel Videos (@handle or channel URL -> RSS list)
+  app.post('/api/youtube/channel-videos', async (req: Request, res: Response) => {
+    try {
+      const { channelUrlOrHandle } = req.body ?? {};
+      if (!channelUrlOrHandle || typeof channelUrlOrHandle !== 'string') {
+        return res.status(400).json({ error: 'Vui lòng nhập link kênh YouTube hoặc @handle.' });
+      }
+      const result = await fetchYoutubeChannelVideos(channelUrlOrHandle);
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Không thể tải danh sách video từ kênh YouTube.';
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  // 9. Reflex Topic Q&A Turn
+  app.post('/api/ai/topic-qa', async (req: Request, res: Response) => {
+    try {
+      const {
+        topicTitle,
+        level = 'B1',
+        currentQuestionEn,
+        history = [],
+        audioBase64,
+        mimeType = 'audio/webm',
+        userText,
+      } = req.body ?? {};
+
+      if (!audioBase64 && !userText) {
+        return res.status(400).json({ error: 'Vui lòng nói hoặc nhập câu trả lời của bạn.' });
+      }
+      const ai = getAiClient();
+
+      const parts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }> = [];
+      if (audioBase64) {
+        parts.push({ inlineData: { mimeType, data: audioBase64 } });
+      }
+
+      const historyStr = Array.isArray(history)
+        ? history.map((h: { role: string; text: string }) => `${h.role}: ${h.text}`).join('\n')
+        : '';
+
+      parts.push({
+        text: `Topic Q&A reflex practice on "${topicTitle}" (Level ${level}).
+Question asked: "${currentQuestionEn}"
+Recent history:
+${historyStr}
+${audioBase64 ? 'Transcribe the learner audio as userTranscript.' : `Learner answered: "${userText}". Use as userTranscript.`}
+Evaluate their answer (score 0-100), give quick bilingual coaching on pronunciation/fluency/word choice, suggest 1 natural upgraded response, and ask a natural engaging follow-up question on the same topic.`,
+      });
+
+      const response = await generateWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: { parts },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction: 'You are a supportive English speaking partner helping Vietnamese learners build fast conversational reflexes.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              userTranscript: { type: Type.STRING },
+              score: { type: Type.INTEGER },
+              feedbackVi: { type: Type.STRING },
+              upgradedAnswerEn: { type: Type.STRING },
+              followUpQuestionEn: { type: Type.STRING },
+              followUpQuestionVi: { type: Type.STRING },
+            },
+            required: ['userTranscript', 'score', 'feedbackVi', 'upgradedAnswerEn', 'followUpQuestionEn', 'followUpQuestionVi'],
+          },
+        },
+      });
+
+      const parsed = safeJsonParse(response.text, null);
+      if (!parsed) {
+        return res.status(502).json({ error: 'Không thể xử lý phản hồi hỏi đáp.' });
+      }
+      res.json(parsed);
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi xử lý AI Hỏi đáp.');
+    }
+  });
+
+  // 10. Contextual Sentence Building Check
+  app.post('/api/ai/sentence-check', async (req: Request, res: Response) => {
+    try {
+      const { situationVi, targetChunks = [], level = 'B1', userSentence, audioBase64, mimeType = 'audio/webm' } =
+        req.body ?? {};
+      if (!userSentence && !audioBase64) {
+        return res.status(400).json({ error: 'Vui lòng nhập hoặc nói câu tiếng Anh của bạn.' });
+      }
+      const ai = getAiClient();
+
+      const parts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }> = [];
+      if (audioBase64) {
+        parts.push({ inlineData: { mimeType, data: audioBase64 } });
+      }
+      parts.push({
+        text: `Evaluate this contextual English sentence building attempt (CEFR ${level}):
+Situation (Vietnamese): "${situationVi}"
+Target chunks/words: ${JSON.stringify(targetChunks)}
+${audioBase64 ? 'Transcribe spoken audio into submittedSentence, then evaluate both context/grammar and spoken clarity.' : `Submitted sentence: "${userSentence}"`}
+Give score (0-100), isNatural (boolean), grammarAndContextVi (detailed Vietnamese explanation), correctedEn (fixed/polished version), and nativeAlternativeEn (how a native speaker says it naturally).`,
+      });
+
+      const response = await generateWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: { parts },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction: 'You are an expert English grammar and contextual phrasing tutor for Vietnamese learners.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              submittedSentence: { type: Type.STRING },
+              score: { type: Type.INTEGER },
+              isNatural: { type: Type.BOOLEAN },
+              grammarAndContextVi: { type: Type.STRING },
+              correctedEn: { type: Type.STRING },
+              nativeAlternativeEn: { type: Type.STRING },
+            },
+            required: [
+              'submittedSentence',
+              'score',
+              'isNatural',
+              'grammarAndContextVi',
+              'correctedEn',
+              'nativeAlternativeEn',
+            ],
+          },
+        },
+      });
+
+      const parsed = safeJsonParse(response.text, null);
+      if (!parsed) {
+        return res.status(502).json({ error: 'Không thể kiểm tra câu đã đặt.' });
+      }
+      res.json(parsed);
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi kiểm tra câu theo tình huống.');
+    }
+  });
+
+  // 11. Quick Dictionary & Chunk Lookup
+  app.post('/api/ai/dictionary', async (req: Request, res: Response) => {
+    try {
+      const { query, contextSentence = '' } = req.body ?? {};
+      if (!query || typeof query !== 'string' || !query.trim()) {
+        return res.status(400).json({ error: 'Vui lòng nhập từ hoặc cụm từ cần tra cứu.' });
+      }
+      const ai = getAiClient();
+
+      const response = await generateWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: `Look up English word or conversational chunk: "${query.trim()}"${
+          contextSentence ? ` in context: "${contextSentence}"` : ''
+        }.
+Return IPA, partOfSpeech, clear Vietnamese meaning (meaningVi), usage nuance for Vietnamese speakers (nuanceVi), 3 common collocations, and 1 natural exampleEn + exampleVi.`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction: 'You are a concise, accurate bilingual English-Vietnamese learner dictionary.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              word: { type: Type.STRING },
+              ipa: { type: Type.STRING },
+              partOfSpeech: { type: Type.STRING },
+              meaningVi: { type: Type.STRING },
+              nuanceVi: { type: Type.STRING },
+              collocations: { type: Type.ARRAY, items: { type: Type.STRING } },
+              exampleEn: { type: Type.STRING },
+              exampleVi: { type: Type.STRING },
+            },
+            required: ['word', 'ipa', 'partOfSpeech', 'meaningVi', 'nuanceVi', 'collocations', 'exampleEn', 'exampleVi'],
+          },
+        },
+      });
+
+      const parsed = safeJsonParse(response.text, null);
+      if (!parsed) {
+        return res.status(502).json({ error: 'Không thể tra cứu từ điển.' });
+      }
+      res.json(parsed);
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi tra cứu từ điển.');
+    }
+  });
+
+  // 12. Scenario Study Guide (Vocabulary + Key Sentence Patterns)
+  app.post('/api/ai/scenario-study-guide', async (req: Request, res: Response) => {
+    try {
+      const { title, level = 'B1', lines = [] } = req.body ?? {};
+      if (!title || typeof title !== 'string') {
+        return res.status(400).json({ error: 'Thiếu tiêu đề tình huống.' });
+      }
+      const ai = getAiClient();
+      const linesPreview = Array.isArray(lines)
+        ? lines.slice(0, 20).map((l: { en?: string }, idx: number) => `${idx + 1}. ${l.en || ''}`).join('\n')
+        : '';
+
+      const response = await generateWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: `Extract practical study materials for a Vietnamese English learner studying this CEFR ${level} roleplay scenario: "${title}".
+Dialogue lines:
+${linesPreview}
+
+Return:
+- studyVocabulary: 6 high-utility words or collocations from this scenario (word, ipa, partOfSpeech, meaningVi, exampleEn).
+- studyPhrases: 5 reusable spoken sentence patterns from this scenario (phrase, meaningVi, usageNoteVi, exampleEn).`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction: 'You are an expert English curriculum coach for Vietnamese learners. Return compact valid JSON.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              studyVocabulary: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    word: { type: Type.STRING },
+                    ipa: { type: Type.STRING },
+                    partOfSpeech: { type: Type.STRING },
+                    meaningVi: { type: Type.STRING },
+                    exampleEn: { type: Type.STRING },
+                  },
+                  required: ['word', 'ipa', 'partOfSpeech', 'meaningVi', 'exampleEn'],
+                },
+              },
+              studyPhrases: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    phrase: { type: Type.STRING },
+                    meaningVi: { type: Type.STRING },
+                    usageNoteVi: { type: Type.STRING },
+                    exampleEn: { type: Type.STRING },
+                  },
+                  required: ['phrase', 'meaningVi', 'usageNoteVi', 'exampleEn'],
+                },
+              },
+            },
+            required: ['studyVocabulary', 'studyPhrases'],
+          },
+        },
+      });
+
+      const parsed = safeJsonParse(response.text, null);
+      if (!parsed) {
+        return res.status(502).json({ error: 'Không thể tạo danh sách từ & mẫu câu cần học.' });
+      }
+      res.json(parsed);
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi tạo từ vựng và mẫu câu gợi ý.');
+    }
+  });
+
+  // 13. Translation & Sentence Building Evaluation (Text or Spoken Audio)
+  app.post('/api/ai/translation-evaluate', async (req: Request, res: Response) => {
+    try {
+      const {
+        mode = 'vi_to_en',
+        level = 'B1',
+        topicTitleVi = '',
+        sourceVi = '',
+        targetEn = '',
+        pattern = '',
+        keywords = [],
+        sampleQuestionEn = '',
+        sampleQuestionVi = '',
+        userText = '',
+        audioBase64,
+        mimeType = 'audio/webm',
+      } = req.body ?? {};
+
+      if (!userText && !audioBase64) {
+        return res.status(400).json({ error: 'Vui lòng nhập hoặc nói câu trả lời của bạn.' });
+      }
+      const ai = getAiClient();
+
+      const parts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }> = [];
+      if (audioBase64) {
+        parts.push({ inlineData: { mimeType, data: audioBase64 } });
+      }
+
+      const modeInstructions =
+        mode === 'en_to_vi'
+          ? `Mode: English to Vietnamese translation (CEFR ${level}).
+Source English sentence: "${targetEn}"
+Reference Vietnamese meaning: "${sourceVi}"
+Evaluate how accurately and naturally the learner translated the English meaning into Vietnamese.`
+          : mode === 'sentence_build'
+            ? `Mode: Question-Building Practice by Topic & Cue Words (CEFR ${level}).
+Topic: "${topicTitleVi}"
+Sample English question shown to learner: "${sampleQuestionEn || targetEn}" (${sampleQuestionVi || sourceVi})
+Target question pattern: "${pattern}"
+Suggested cue words/phrases the learner can use to compose a NEW question: ${JSON.stringify(keywords)}
+Evaluate the learner's English QUESTION:
+- Is it a grammatically accurate, natural English QUESTION (proper auxiliary inversion, WH-word order, tense, politeness at CEFR ${level})?
+- Did they meaningfully adapt the sample question / pattern or incorporate any suggested cue words into a valid question on the topic "${topicTitleVi}"?
+- Note: Do NOT penalize them for creating a NEW question different from the sample question—encouraging creative adaptation using the cue words is the goal! Both "correctedText" and "nativeAlternativeEn" MUST be natural English questions ending with "?".`
+            : `Mode: Vietnamese to English translation (CEFR ${level}).
+Source Vietnamese sentence: "${sourceVi}"
+Target pattern: "${pattern}"
+Reference English sentence: "${targetEn}"
+Evaluate semantic accuracy, grammar, collocation naturalness, and CEFR ${level} appropriateness.`;
+
+      parts.push({
+        text: `${modeInstructions}
+${audioBase64 ? 'Transcribe the spoken audio accurately into userAnswerText first, then evaluate it.' : `Learner submission: "${userText}" (echo as userAnswerText).`}
+Return JSON with:
+- userAnswerText: string
+- score: integer 0..100
+- isAccurate: boolean (true if score >= 75)
+- naturalnessScore: integer 0..100
+- feedbackVi: clear, constructive Vietnamese explanation pointing out strengths and specific grammar/word-choice improvements
+- correctedText: polished correct version in the target language (${mode === 'en_to_vi' ? 'natural Vietnamese' : 'natural English'})
+- nativeAlternativeEn: 1 idiomatic alternative way a native speaker would say this in English
+- grammarNoteVi: 1 concise takeaway tip in Vietnamese about the sentence pattern or collocation.`,
+      });
+
+      const response = await generateWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: { parts },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction:
+            'You are a thorough, encouraging bilingual English-Vietnamese translation and sentence-building coach.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              userAnswerText: { type: Type.STRING },
+              score: { type: Type.INTEGER },
+              isAccurate: { type: Type.BOOLEAN },
+              naturalnessScore: { type: Type.INTEGER },
+              feedbackVi: { type: Type.STRING },
+              correctedText: { type: Type.STRING },
+              nativeAlternativeEn: { type: Type.STRING },
+              grammarNoteVi: { type: Type.STRING },
+            },
+            required: [
+              'userAnswerText',
+              'score',
+              'isAccurate',
+              'naturalnessScore',
+              'feedbackVi',
+              'correctedText',
+              'nativeAlternativeEn',
+              'grammarNoteVi',
+            ],
+          },
+        },
+      });
+
+      const parsed = safeJsonParse(response.text, null);
+      if (!parsed) {
+        return res.status(502).json({ error: 'Không thể chấm bài dịch và đặt câu.' });
+      }
+      res.json(parsed);
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi chấm bài luyện dịch & đặt câu.');
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      const indexPath = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexPath)) {
+        res.sendFile(indexPath);
+      } else {
+        res.status(404).send('Build output not found.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`SuaSpeak server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();
