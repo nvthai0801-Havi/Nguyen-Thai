@@ -91,16 +91,19 @@ interface VocabularyStudioViewProps {
 const LEVELS: CefrLevel[] = ['A1', 'A2', 'B1', 'B2', 'C1'];
 const MASTERY_STORAGE_KEY = 'suaspeak_vocab_mastery_v1';
 
+type TestFormatMode = 'mcq' | 'typing';
+type TestDirectionMode = 'both' | 'vi_to_en' | 'en_to_vi';
+
 interface QuizQuestionItem {
   id: string;
-  kind: 'mcq_en_vi' | 'mcq_vi_en' | 'cloze';
+  kind: 'mcq_en_vi' | 'mcq_vi_en' | 'type_vi_en' | 'type_en_vi';
   wordItem: VocabWordItem;
-  promptTitleVi: string;
-  promptSubEn: string;
-  clozeHintVi?: string;
+  promptLabelVi: string;
+  promptTitle: string;
+  promptHint?: string;
   choices?: string[];
   correctIndex?: number;
-  acceptedAnswers?: string[];
+  standardAnswerDisplay: string;
   explanationVi: string;
 }
 
@@ -115,38 +118,73 @@ function loadMasteredIds(): Record<string, boolean> {
   }
 }
 
-function escapeRegExp(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function stripVietnameseDiacritics(str: string): string {
+  return str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D');
 }
 
-function maskTargetInSentence(sentence: string, word: string): { masked: string; matchedForm: string } {
-  const cleanWord = word.trim();
-  if (!cleanWord) return { masked: sentence, matchedForm: word };
+function normalizeAnswerText(str: string): string {
+  return str
+    .toLowerCase()
+    .replace(/[’']/g, "'")
+    .replace(/[.,!?;:"()[\]{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-  // Try exact phrase match first, then inflected single-word stem match
-  const exactRegex = new RegExp(`\\b${escapeRegExp(cleanWord)}\\b`, 'i');
-  const exactMatch = sentence.match(exactRegex);
-  if (exactMatch) {
-    return {
-      masked: sentence.replace(exactRegex, '______'),
-      matchedForm: exactMatch[0],
-    };
+function extractVietnameseCandidates(meaningVi: string): string[] {
+  const candidates = new Set<string>();
+  const fullClean = normalizeAnswerText(meaningVi);
+  if (fullClean) candidates.add(fullClean);
+  const noParens = normalizeAnswerText(meaningVi.replace(/\([^)]*\)/g, ' '));
+  if (noParens) candidates.add(noParens);
+
+  for (const part of meaningVi.split(/[,;/]/)) {
+    const clean = normalizeAnswerText(part);
+    if (clean) candidates.add(clean);
+    const cleanNoParens = normalizeAnswerText(part.replace(/\([^)]*\)/g, ' '));
+    if (cleanNoParens) candidates.add(cleanNoParens);
   }
+  return Array.from(candidates);
+}
 
-  const firstToken = cleanWord.split(/\s+/)[0];
-  if (firstToken && firstToken.length >= 4) {
-    const stem = firstToken.replace(/(e|y)$/i, '');
-    const stemRegex = new RegExp(`\\b${escapeRegExp(stem)}[a-z]*\\b`, 'i');
-    const stemMatch = sentence.match(stemRegex);
-    if (stemMatch) {
-      return {
-        masked: sentence.replace(stemRegex, '______'),
-        matchedForm: stemMatch[0],
-      };
+function checkVietnameseMeaningMatch(userInput: string, expectedMeaningVi: string): boolean {
+  const normInput = normalizeAnswerText(userInput);
+  if (normInput.length < 2) return false;
+  const normInputAscii = stripVietnameseDiacritics(normInput);
+  const candidates = extractVietnameseCandidates(expectedMeaningVi);
+
+  for (const cand of candidates) {
+    if (normInput === cand || normInputAscii === stripVietnameseDiacritics(cand)) {
+      return true;
+    }
+    const candTokens = stripVietnameseDiacritics(cand).split(' ').filter(Boolean);
+    const inputTokens = normInputAscii.split(' ').filter(Boolean);
+    if (candTokens.length >= 2 && inputTokens.length >= 2) {
+      const matched = inputTokens.filter((t) => candTokens.includes(t)).length;
+      if (
+        matched === candTokens.length ||
+        (matched >= 2 &&
+          matched / candTokens.length >= 0.75 &&
+          matched / inputTokens.length >= 0.75)
+      ) {
+        return true;
+      }
     }
   }
+  return false;
+}
 
-  return { masked: sentence, matchedForm: cleanWord };
+function checkEnglishWordMatch(userInput: string, expectedWord: string): boolean {
+  const normInput = normalizeAnswerText(userInput);
+  const normExpected = normalizeAnswerText(expectedWord);
+  if (!normInput || !normExpected) return false;
+  if (normInput === normExpected) return true;
+  // Also allow space instead of hyphen (e.g. "full time" for "full-time")
+  return normInput.replace(/-/g, ' ') === normExpected.replace(/-/g, ' ');
 }
 
 function normalizeWordToken(token: string): string {
@@ -175,41 +213,47 @@ function shuffleArray<T>(arr: T[]): T[] {
 
 function buildQuizSession(
   deck: VocabWordItem[],
-  filterType: 'mixed' | 'mcq' | 'cloze',
-  limit = 12,
+  testFormat: TestFormatMode,
+  testDirection: TestDirectionMode,
 ): QuizQuestionItem[] {
   if (deck.length === 0) return [];
-  const chosen = shuffleArray(deck).slice(0, Math.min(limit, deck.length));
+  // Test ALL words in the active deck
+  const chosen = shuffleArray(deck);
 
   return chosen.map((item, idx) => {
-    let kind: QuizQuestionItem['kind'];
-    if (filterType === 'cloze') {
-      kind = 'cloze';
-    } else if (filterType === 'mcq') {
-      kind = idx % 2 === 0 ? 'mcq_en_vi' : 'mcq_vi_en';
-    } else {
-      const mod = idx % 3;
-      kind = mod === 0 ? 'mcq_en_vi' : mod === 1 ? 'cloze' : 'mcq_vi_en';
-    }
+    const useViToEn =
+      testDirection === 'vi_to_en'
+        ? true
+        : testDirection === 'en_to_vi'
+          ? false
+          : idx % 2 === 0;
 
-    if (kind === 'cloze') {
-      const { masked, matchedForm } = maskTargetInSentence(item.exampleEn, item.word);
-      const accepted = Array.from(
-        new Set([item.word.toLowerCase(), matchedForm.toLowerCase()].filter(Boolean)),
-      );
+    if (testFormat === 'typing') {
+      if (useViToEn) {
+        return {
+          id: `q-${item.id}-${idx}`,
+          kind: 'type_vi_en',
+          wordItem: item,
+          promptLabelVi: 'Gõ từ · Nghĩa tiếng Việt → Gõ từ tiếng Anh',
+          promptTitle: item.meaningVi,
+          promptHint: `${item.partOfSpeech} · Gõ từ tiếng Anh tương ứng`,
+          standardAnswerDisplay: item.word,
+          explanationVi: `Đáp án đúng là "${item.word}" (${item.ipa}) — Ví dụ: ${item.exampleEn}`,
+        };
+      }
       return {
         id: `q-${item.id}-${idx}`,
-        kind: 'cloze',
+        kind: 'type_en_vi',
         wordItem: item,
-        promptTitleVi: masked,
-        promptSubEn: item.exampleVi,
-        clozeHintVi: `${item.partOfSpeech} · ${item.meaningVi}`,
-        acceptedAnswers: accepted,
-        explanationVi: `Đáp án đúng là "${matchedForm}" (${item.meaningVi}).`,
+        promptLabelVi: 'Gõ từ · Từ tiếng Anh → Gõ nghĩa tiếng Việt',
+        promptTitle: item.word,
+        promptHint: `${item.ipa} · ${item.partOfSpeech} · Gõ nghĩa tiếng Việt`,
+        standardAnswerDisplay: item.meaningVi,
+        explanationVi: `"${item.word}" (${item.ipa}) có nghĩa là "${item.meaningVi}".`,
       };
     }
 
-    // Build 3 distractors preferring same topic, falling back to ALL_VOCAB_WORDS
+    // Multiple Choice (MCQ): Build 3 distractors preferring same deck, falling back to ALL_VOCAB_WORDS
     const sameDeckPool = deck.filter((w) => w.id !== item.id);
     const globalPool = ALL_VOCAB_WORDS.filter(
       (w) => w.id !== item.id && w.word.toLowerCase() !== item.word.toLowerCase(),
@@ -234,40 +278,42 @@ function buildQuizSession(
       }
     }
 
-    if (kind === 'mcq_en_vi') {
-      const optionsRaw = [item.meaningVi, ...distractors.map((d) => d.meaningVi)];
+    if (useViToEn) {
+      const optionsRaw = [item.word, ...distractors.map((d) => d.word)];
       const shuffled = shuffleArray(
         optionsRaw.map((text, oIdx) => ({ text, isCorrect: oIdx === 0 })),
       );
       const correctIndex = shuffled.findIndex((o) => o.isCorrect);
       return {
         id: `q-${item.id}-${idx}`,
-        kind: 'mcq_en_vi',
+        kind: 'mcq_vi_en',
         wordItem: item,
-        promptTitleVi: item.word,
-        promptSubEn: item.exampleEn,
+        promptLabelVi: 'Trắc nghiệm · Nghĩa tiếng Việt → Chọn từ tiếng Anh',
+        promptTitle: item.meaningVi,
+        promptHint: `${item.partOfSpeech} · Chọn từ tiếng Anh đúng`,
         choices: shuffled.map((o) => o.text),
         correctIndex,
-        explanationVi: `"${item.word}" (${item.ipa}) có nghĩa là "${item.meaningVi}".`,
+        standardAnswerDisplay: item.word,
+        explanationVi: `Từ đúng là "${item.word}" (${item.ipa}) — "${item.exampleEn}"`,
       };
     }
 
-    // mcq_vi_en
-    const { masked } = maskTargetInSentence(item.exampleEn, item.word);
-    const optionsRaw = [item.word, ...distractors.map((d) => d.word)];
+    const optionsRaw = [item.meaningVi, ...distractors.map((d) => d.meaningVi)];
     const shuffled = shuffleArray(
       optionsRaw.map((text, oIdx) => ({ text, isCorrect: oIdx === 0 })),
     );
     const correctIndex = shuffled.findIndex((o) => o.isCorrect);
     return {
       id: `q-${item.id}-${idx}`,
-      kind: 'mcq_vi_en',
+      kind: 'mcq_en_vi',
       wordItem: item,
-      promptTitleVi: item.meaningVi,
-      promptSubEn: masked,
+      promptLabelVi: 'Trắc nghiệm · Từ tiếng Anh → Chọn nghĩa tiếng Việt',
+      promptTitle: item.word,
+      promptHint: `${item.ipa} · ${item.partOfSpeech}`,
       choices: shuffled.map((o) => o.text),
       correctIndex,
-      explanationVi: `Từ phù hợp là "${item.word}" — "${item.exampleEn}"`,
+      standardAnswerDisplay: item.meaningVi,
+      explanationVi: `"${item.word}" (${item.ipa}) có nghĩa là "${item.meaningVi}".`,
     };
   });
 }
@@ -633,68 +679,76 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
   };
 
   // -------------------
-  // Mode 2: Quiz & Fill-in-the-blank State
+  // Mode 2: Full-Deck Test (Trắc nghiệm & Gõ từ Việt ↔ Anh — kiểm tra hết các từ đang học)
   // -------------------
-  const [quizTypeFilter, setQuizTypeFilter] = useState<'mixed' | 'mcq' | 'cloze'>('mixed');
+  const [quizFormat, setQuizFormat] = useState<TestFormatMode>('mcq');
+  const [quizDirection, setQuizDirection] = useState<TestDirectionMode>('both');
   const [quizSession, setQuizSession] = useState<QuizQuestionItem[]>([]);
   const [quizIdx, setQuizIdx] = useState(0);
   const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
-  const [clozeInput, setClozeInput] = useState('');
-  const [showClozeLetterHint, setShowClozeLetterHint] = useState(false);
+  const [typingInput, setTypingInput] = useState('');
+  const [showTypingHint, setShowTypingHint] = useState(false);
   const [quizChecked, setQuizChecked] = useState(false);
   const [quizWasCorrect, setQuizWasCorrect] = useState(false);
   const [quizCorrectCount, setQuizCorrectCount] = useState(0);
   const [quizAnsweredCount, setQuizAnsweredCount] = useState(0);
+  const [quizWrongItems, setQuizWrongItems] = useState<VocabWordItem[]>([]);
 
-  const startNewQuiz = (typeFilter = quizTypeFilter) => {
-    const questions = buildQuizSession(activeDeck, typeFilter, 12);
+  const startNewQuiz = (
+    fmt: TestFormatMode = quizFormat,
+    dir: TestDirectionMode = quizDirection,
+    customDeck?: VocabWordItem[],
+  ) => {
+    const sourceDeck = customDeck && customDeck.length > 0 ? customDeck : activeDeck;
+    const questions = buildQuizSession(sourceDeck, fmt, dir);
     setQuizSession(questions);
     setQuizIdx(0);
     setSelectedChoice(null);
-    setClozeInput('');
-    setShowClozeLetterHint(false);
+    setTypingInput('');
+    setShowTypingHint(false);
     setQuizChecked(false);
     setQuizWasCorrect(false);
     setQuizCorrectCount(0);
     setQuizAnsweredCount(0);
+    setQuizWrongItems([]);
   };
 
   useEffect(() => {
     if (studyMode === 'quiz_cloze' && activeDeck.length > 0) {
-      startNewQuiz(quizTypeFilter);
+      startNewQuiz(quizFormat, quizDirection);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [studyMode, quizTypeFilter, selectedTopicId, selectedSubtopic]);
+  }, [studyMode, quizFormat, quizDirection, selectedTopicId, selectedSubtopic]);
 
   const currentQuiz = quizSession[quizIdx];
 
-  const handleSelectMcqChoice = (choiceIdx: number) => {
-    if (!currentQuiz || quizChecked) return;
-    setSelectedChoice(choiceIdx);
-    const isCorrect = choiceIdx === currentQuiz.correctIndex;
+  const recordQuizOutcome = (wordItem: VocabWordItem, isCorrect: boolean) => {
     setQuizChecked(true);
     setQuizWasCorrect(isCorrect);
     setQuizAnsweredCount((c) => c + 1);
     if (isCorrect) {
       setQuizCorrectCount((c) => c + 1);
-      toggleMastered(currentQuiz.wordItem.id, true);
+      toggleMastered(wordItem.id, true);
       void onRecordVocabSrs?.(
         {
-          wordId: currentQuiz.wordItem.id,
-          word: currentQuiz.wordItem.word,
-          topicId: currentQuiz.wordItem.topicId,
+          wordId: wordItem.id,
+          word: wordItem.word,
+          topicId: wordItem.topicId,
         },
         'good',
         true,
       );
       playCompletionChime();
     } else {
-      toggleMastered(currentQuiz.wordItem.id, false);
+      toggleMastered(wordItem.id, false);
+      setQuizWrongItems((prev) =>
+        prev.some((w) => w.id === wordItem.id) ? prev : [...prev, wordItem],
+      );
       void onRecordVocabSrs?.(
         {
-          wordId: currentQuiz.wordItem.id,
-          word: currentQuiz.wordItem.word,
-          topicId: currentQuiz.wordItem.topicId,
+          wordId: wordItem.id,
+          word: wordItem.word,
+          topicId: wordItem.topicId,
         },
         'again',
         false,
@@ -702,59 +756,72 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
     }
   };
 
-  const handleCheckCloze = (e?: React.FormEvent) => {
+  const handleSelectMcqChoice = (choiceIdx: number) => {
+    if (!currentQuiz || quizChecked) return;
+    setSelectedChoice(choiceIdx);
+    const isCorrect = choiceIdx === currentQuiz.correctIndex;
+    recordQuizOutcome(currentQuiz.wordItem, isCorrect);
+  };
+
+  const handleCheckTyping = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!currentQuiz) return;
     if (quizChecked) {
       handleNextQuizQuestion();
       return;
     }
-    const cleanInput = clozeInput.trim().toLowerCase().replace(/[.,!?;:'"]/g, '');
-    if (!cleanInput) return;
-    const accepted = currentQuiz.acceptedAnswers || [currentQuiz.wordItem.word.toLowerCase()];
-    const isCorrect = accepted.some((ans) => cleanInput === ans.replace(/[.,!?;:'"]/g, ''));
-    setQuizChecked(true);
-    setQuizWasCorrect(isCorrect);
-    setQuizAnsweredCount((c) => c + 1);
-    if (isCorrect) {
-      setQuizCorrectCount((c) => c + 1);
-      toggleMastered(currentQuiz.wordItem.id, true);
-      void onRecordVocabSrs?.(
-        {
-          wordId: currentQuiz.wordItem.id,
-          word: currentQuiz.wordItem.word,
-          topicId: currentQuiz.wordItem.topicId,
-        },
-        'good',
-        true,
-      );
-      playCompletionChime();
-    } else {
-      toggleMastered(currentQuiz.wordItem.id, false);
-      void onRecordVocabSrs?.(
-        {
-          wordId: currentQuiz.wordItem.id,
-          word: currentQuiz.wordItem.word,
-          topicId: currentQuiz.wordItem.topicId,
-        },
-        'again',
-        false,
-      );
-    }
+    if (!typingInput.trim()) return;
+    const isCorrect =
+      currentQuiz.kind === 'type_vi_en'
+        ? checkEnglishWordMatch(typingInput, currentQuiz.wordItem.word)
+        : checkVietnameseMeaningMatch(typingInput, currentQuiz.wordItem.meaningVi);
+    recordQuizOutcome(currentQuiz.wordItem, isCorrect);
+  };
+
+  const handleSkipQuizQuestion = () => {
+    if (!currentQuiz || quizChecked) return;
+    recordQuizOutcome(currentQuiz.wordItem, false);
   };
 
   const handleNextQuizQuestion = () => {
     if (quizIdx + 1 < quizSession.length) {
       setQuizIdx((i) => i + 1);
       setSelectedChoice(null);
-      setClozeInput('');
-      setShowClozeLetterHint(false);
+      setTypingInput('');
+      setShowTypingHint(false);
       setQuizChecked(false);
       setQuizWasCorrect(false);
     } else {
       setQuizIdx(quizSession.length); // finished summary
     }
   };
+
+  // Keyboard shortcuts during Mode 2 Test (Enter advances after checking; 1-4 selects MCQ)
+  useEffect(() => {
+    if (!selectedTopicId || studyMode !== 'quiz_cloze' || !currentQuiz) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && quizChecked) {
+        e.preventDefault();
+        handleNextQuizQuestion();
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (
+        !quizChecked &&
+        (currentQuiz.kind === 'mcq_en_vi' || currentQuiz.kind === 'mcq_vi_en') &&
+        ['1', '2', '3', '4'].includes(e.key)
+      ) {
+        const idx = Number(e.key) - 1;
+        if (currentQuiz.choices && idx < currentQuiz.choices.length) {
+          handleSelectMcqChoice(idx);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTopicId, studyMode, currentQuiz?.id, quizChecked, quizIdx, quizSession.length]);
 
   // -------------------
   // Mode 3: AI Question -> User Reply -> Feedback + Multi-Level Samples -> Repeat/Rewrite
@@ -1149,10 +1216,10 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
                 Bộ 600 Từ Vựng Cần Thiết TOEIC &amp; Từ Vựng Thực Tế ({ALL_VOCAB_WORDS.length} từ · 36 phần × 30 từ) · {totalMastered}/{ALL_VOCAB_WORDS.length} đã thuộc
               </div>
               <h1 className="text-2xl font-bold text-[#243658] dark:text-slate-50 mt-0.5">
-                Học Từ Vựng Theo Chủ Đề · 4 Phương Pháp AI &amp; SRS
+                Học Từ Vựng Theo Chủ Đề · 30 Từ / Phần
               </h1>
               <p className="text-xs md:text-sm text-slate-600 dark:text-slate-300 mt-1">
-                1. Flashcard, Hình minh họa &amp; Phát âm · 2. Trắc nghiệm &amp; Điền từ · 3. Dùng từ trả lời AI · 4. Spaced Repetition &amp; Đánh giá từ hay sai
+                1. Flashcard &amp; Phát âm (học từ mới) → 2. Kiểm tra đủ các từ (Trắc nghiệm &amp; Gõ từ Việt ↔ Anh) → 3. Dùng từ trả lời AI → 4. SRS &amp; Từ hay sai
               </p>
             </div>
 
@@ -1704,7 +1771,7 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
             <div className="min-w-0">
               <div className="text-xs font-bold truncate">1. Flashcard &amp; Phát âm</div>
               <div className={`text-[11px] truncate ${studyMode === 'flashcard' ? 'opacity-85' : 'text-slate-500 dark:text-slate-400'}`}>
-                Hình minh họa · Lật thẻ · Chấm Mic
+                Học từ mới · Hình ảnh · Chấm IPA
               </div>
             </div>
           </button>
@@ -1720,9 +1787,11 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
           >
             <HelpCircle className="w-4 h-4 shrink-0" />
             <div className="min-w-0">
-              <div className="text-xs font-bold truncate">2. Trắc nghiệm &amp; Điền từ</div>
+              <div className="text-xs font-bold truncate tabular-nums">
+                2. Kiểm tra ({activeDeck.length} từ)
+              </div>
               <div className={`text-[11px] truncate ${studyMode === 'quiz_cloze' ? 'opacity-85' : 'text-slate-500 dark:text-slate-400'}`}>
-                Chọn nghĩa đúng &amp; điền từ vào câu
+                Trắc nghiệm &amp; Gõ từ Việt ↔ Anh
               </div>
             </div>
           </button>
@@ -2198,8 +2267,16 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
                   </div>
                 )}
 
-                {/* Quick jump strip */}
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-700/70">
+                {/* Quick jump strip: Step 2 Full-Deck Test + Step 3 AI Usage */}
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-700/70 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setStudyMode('quiz_cloze')}
+                    className="w-full px-3.5 py-2.5 rounded-lg bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer tabular-nums"
+                  >
+                    <HelpCircle className="w-3.5 h-3.5" />
+                    Học xong thẻ? Kiểm tra hết {activeDeck.length} từ ngay →
+                  </button>
                   <button
                     type="button"
                     onClick={() => setStudyMode('ai_usage')}
@@ -2214,48 +2291,96 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
           )}
 
           {/* =============================================================== */}
-          {/* MODE 2: TRẮC NGHIỆM & ĐIỀN TỪ                                   */}
+          {/* MODE 2: KIỂM TRA TOÀN BỘ TỪ (TRẮC NGHIỆM & GÕ TỪ VIỆT ↔ ANH)   */}
           {/* =============================================================== */}
           {studyMode === 'quiz_cloze' && (
             <div className="max-w-3xl mx-auto bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-2xl p-5 md:p-7 shadow-xs space-y-5">
-              {/* Sub-mode Controls + Live Score */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-700/70">
-                <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs">
-                  {(
-                    [
-                      { id: 'mixed', label: 'Tổng hợp' },
-                      { id: 'mcq', label: 'Chỉ Trắc nghiệm' },
-                      { id: 'cloze', label: 'Chỉ Điền từ' },
-                    ] as const
-                  ).map((opt) => (
+              {/* Top Controls: 2 Test Formats + Direction + Live Progress */}
+              <div className="space-y-3 pb-4 border-b border-slate-100 dark:border-slate-700/70">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  {/* 2 Hình thức kiểm tra */}
+                  <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs">
                     <button
-                      key={opt.id}
                       type="button"
-                      onClick={() => setQuizTypeFilter(opt.id)}
-                      className={`px-3 py-1.5 rounded-md font-medium cursor-pointer whitespace-nowrap ${
-                        quizTypeFilter === opt.id
+                      onClick={() => setQuizFormat('mcq')}
+                      className={`px-3.5 py-1.5 rounded-md font-medium cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                        quizFormat === 'mcq'
                           ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
                           : 'text-slate-600 dark:text-slate-300'
                       }`}
                     >
-                      {opt.label}
+                      <HelpCircle className="w-3.5 h-3.5" />
+                      1. Trắc nghiệm
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => setQuizFormat('typing')}
+                      className={`px-3.5 py-1.5 rounded-md font-medium cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                        quizFormat === 'typing'
+                          ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <PenLine className="w-3.5 h-3.5" />
+                      2. Gõ từ (Việt ↔ Anh)
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-3 text-xs font-mono tabular-nums">
+                    <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                      Đúng: {quizCorrectCount}/{quizAnsweredCount}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => startNewQuiz(quizFormat, quizDirection)}
+                      className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 font-sans font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Làm lại ({activeDeck.length} từ)
+                    </button>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-3 text-xs font-mono tabular-nums">
-                  <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
-                    Đúng: {quizCorrectCount}/{quizAnsweredCount}
+                {/* Direction selector + full-deck bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg text-[11px]">
+                    {(
+                      [
+                        { id: 'both', label: 'Hai chiều (Việt ↔ Anh)' },
+                        { id: 'vi_to_en', label: 'Việt → Anh' },
+                        { id: 'en_to_vi', label: 'Anh → Việt' },
+                      ] as const
+                    ).map((dir) => (
+                      <button
+                        key={dir.id}
+                        type="button"
+                        onClick={() => setQuizDirection(dir.id)}
+                        className={`px-2.5 py-1 rounded font-medium cursor-pointer whitespace-nowrap ${
+                          quizDirection === dir.id
+                            ? 'bg-white dark:bg-slate-800 text-[#243658] dark:text-sky-300 font-semibold shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {dir.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    Đang kiểm tra đủ {quizSession.length} từ trong thẻ này
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => startNewQuiz(quizTypeFilter)}
-                    className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 font-sans font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Tạo lượt mới
-                  </button>
                 </div>
+
+                {quizSession.length > 0 && (
+                  <div className="h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#243658] dark:bg-sky-400 transition-all"
+                      style={{
+                        width: `${Math.min(100, Math.round((Math.min(quizIdx, quizSession.length) / quizSession.length) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                )}
               </div>
 
               {quizSession.length === 0 ? (
@@ -2263,39 +2388,90 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
                   Không đủ dữ liệu để tạo bài kiểm tra.
                 </div>
               ) : quizIdx >= quizSession.length ? (
-                <div className="py-8 text-center space-y-4">
-                  <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 flex items-center justify-center">
-                    <CheckCircle2 className="w-8 h-8" />
+                <div className="py-6 space-y-6">
+                  <div className="text-center space-y-3">
+                    <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 flex items-center justify-center">
+                      <CheckCircle2 className="w-8 h-8" />
+                    </div>
+                    <div className="space-y-1">
+                      <h2 className="text-xl font-bold text-[#243658] dark:text-slate-50">
+                        Hoàn thành kiểm tra toàn bộ {quizSession.length} từ!
+                      </h2>
+                      <p className="text-sm text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+                        Kết quả: {quizCorrectCount}/{quizSession.length} từ đúng (
+                        {Math.round((quizCorrectCount / quizSession.length) * 100)}%)
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                      {quizWrongItems.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => startNewQuiz(quizFormat, quizDirection, quizWrongItems)}
+                          className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Flame className="w-4 h-4" />
+                          Kiểm tra lại {quizWrongItems.length} từ vừa sai
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => startNewQuiz(quizFormat, quizDirection)}
+                        className="px-4 py-2.5 rounded-xl bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RefreshCw className="w-4 h-4" />
+                        Kiểm tra lại đủ {activeDeck.length} từ
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQuizFormat(quizFormat === 'mcq' ? 'typing' : 'mcq')}
+                        className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold cursor-pointer"
+                      >
+                        {quizFormat === 'mcq' ? 'Chuyển sang Gõ từ →' : 'Chuyển sang Trắc nghiệm →'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="space-y-1">
-                    <h2 className="text-xl font-bold text-[#243658] dark:text-slate-50">
-                      Hoàn thành lượt luyện Trắc nghiệm &amp; Điền từ!
-                    </h2>
-                    <p className="text-sm text-slate-600 dark:text-slate-300 font-mono tabular-nums">
-                      Kết quả: {quizCorrectCount}/{quizSession.length} câu đúng (
-                      {Math.round((quizCorrectCount / quizSession.length) * 100)}%)
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => startNewQuiz(quizTypeFilter)}
-                    className="px-5 py-2.5 rounded-xl bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
-                  >
-                    <RefreshCw className="w-4 h-4" />
-                    Làm lượt câu hỏi mới
-                  </button>
+
+                  {quizWrongItems.length > 0 && (
+                    <div className="pt-4 border-t border-slate-200 dark:border-slate-700 space-y-3">
+                      <div className="text-xs font-bold text-amber-800 dark:text-amber-300">
+                        Các từ bạn cần xem lại ({quizWrongItems.length} từ — đã tự động lưu vào mục SRS &amp; Từ hay sai):
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {quizWrongItems.map((w) => (
+                          <div
+                            key={w.id}
+                            className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/75 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <VocabWordIllustration wordItem={w} size="sm" showCaption={false} />
+                              <div className="min-w-0">
+                                <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                                  {w.word} <span className="text-[11px] font-mono font-normal text-sky-700 dark:text-sky-300">{w.ipa}</span>
+                                </div>
+                                <div className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                                  {w.meaningVi}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => speakText(w.word)}
+                              className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sky-600 dark:text-sky-400 shrink-0 cursor-pointer"
+                            >
+                              <Volume2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               ) : (
                 currentQuiz && (
                   <div className="space-y-5">
                     <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                       <span>
-                        Câu {quizIdx + 1}/{quizSession.length} ·{' '}
-                        {currentQuiz.kind === 'cloze'
-                          ? 'Điền từ vào chỗ trống'
-                          : currentQuiz.kind === 'mcq_en_vi'
-                            ? 'Trắc nghiệm: Anh → Việt'
-                            : 'Trắc nghiệm: Việt → Anh'}
+                        Câu {quizIdx + 1}/{quizSession.length} · {currentQuiz.promptLabelVi}
                       </span>
                       <span>{currentQuiz.wordItem.level}</span>
                     </div>
@@ -2307,102 +2483,102 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
                         size="sm"
                         showCaption={false}
                       />
-                      <div className="flex-1 min-w-0 space-y-2.5">
+                      <div className="flex-1 min-w-0 space-y-2">
                         <div className="flex items-start justify-between gap-3">
-                          <div className="text-lg md:text-xl font-bold text-[#243658] dark:text-slate-50 leading-relaxed">
-                            {currentQuiz.promptTitleVi}
+                          <div className="text-xl md:text-2xl font-bold text-[#243658] dark:text-slate-50 leading-snug">
+                            {currentQuiz.promptTitle}
                           </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              speakText(
-                                currentQuiz.kind === 'mcq_en_vi'
-                                  ? currentQuiz.wordItem.word
-                                  : currentQuiz.wordItem.exampleEn,
-                              )
-                            }
-                            className="p-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sky-600 dark:text-sky-400 shrink-0 cursor-pointer"
-                            title="Nghe phát âm"
-                          >
-                            <Volume2 className="w-4 h-4" />
-                          </button>
+                          {(currentQuiz.kind === 'mcq_en_vi' ||
+                            currentQuiz.kind === 'type_en_vi' ||
+                            quizChecked) && (
+                            <button
+                              type="button"
+                              onClick={() => speakText(currentQuiz.wordItem.word)}
+                              className="p-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sky-600 dark:text-sky-400 shrink-0 cursor-pointer"
+                              title="Nghe phát âm tiếng Anh"
+                            >
+                              <Volume2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
 
-                        <div className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                          {currentQuiz.promptSubEn}
-                        </div>
-
-                        {currentQuiz.clozeHintVi && (
-                          <div className="text-xs text-sky-700 dark:text-sky-300 font-medium">
-                            Gợi ý nghĩa: {currentQuiz.clozeHintVi}
+                        {currentQuiz.promptHint && (
+                          <div className="text-xs font-mono text-sky-700 dark:text-sky-300">
+                            {currentQuiz.promptHint}
                           </div>
                         )}
                       </div>
                     </div>
 
-                    {/* MCQ Choices */}
-                    {currentQuiz.kind !== 'cloze' && currentQuiz.choices && (
-                      <div className="grid grid-cols-1 gap-2.5">
-                        {currentQuiz.choices.map((choice, cIdx) => {
-                          const isSelected = selectedChoice === cIdx;
-                          const isCorrectOption = cIdx === currentQuiz.correctIndex;
-                          let btnStyle =
-                            'bg-white dark:bg-slate-900/60 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:border-sky-400';
-                          if (quizChecked) {
-                            if (isCorrectOption) {
-                              btnStyle =
-                                'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-500 text-emerald-900 dark:text-emerald-100 font-semibold';
-                            } else if (isSelected) {
-                              btnStyle =
-                                'bg-rose-50 dark:bg-rose-500/20 border-rose-500 text-rose-900 dark:text-rose-100';
-                            } else {
-                              btnStyle =
-                                'bg-slate-50 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500';
+                    {/* FORMAT 1: TRẮC NGHIỆM (MCQ) */}
+                    {(currentQuiz.kind === 'mcq_en_vi' || currentQuiz.kind === 'mcq_vi_en') &&
+                      currentQuiz.choices && (
+                        <div className="grid grid-cols-1 gap-2.5">
+                          {currentQuiz.choices.map((choice, cIdx) => {
+                            const isSelected = selectedChoice === cIdx;
+                            const isCorrectOption = cIdx === currentQuiz.correctIndex;
+                            let btnStyle =
+                              'bg-white dark:bg-slate-900/60 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:border-sky-400';
+                            if (quizChecked) {
+                              if (isCorrectOption) {
+                                btnStyle =
+                                  'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-500 text-emerald-900 dark:text-emerald-100 font-semibold';
+                              } else if (isSelected) {
+                                btnStyle =
+                                  'bg-rose-50 dark:bg-rose-500/20 border-rose-500 text-rose-900 dark:text-rose-100';
+                              } else {
+                                btnStyle =
+                                  'bg-slate-50 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500';
+                              }
                             }
-                          }
-                          return (
-                            <button
-                              key={`${cIdx}-${choice}`}
-                              type="button"
-                              disabled={quizChecked}
-                              onClick={() => handleSelectMcqChoice(cIdx)}
-                              className={`w-full text-left px-4 py-3 rounded-xl border text-sm transition-colors flex items-center justify-between gap-3 cursor-pointer disabled:cursor-default ${btnStyle}`}
-                            >
-                              <span>
-                                <span className="font-mono text-xs font-bold mr-2.5 opacity-70">
-                                  {String.fromCharCode(65 + cIdx)}.
+                            return (
+                              <button
+                                key={`${cIdx}-${choice}`}
+                                type="button"
+                                disabled={quizChecked}
+                                onClick={() => handleSelectMcqChoice(cIdx)}
+                                className={`w-full text-left px-4 py-3 rounded-xl border text-sm transition-colors flex items-center justify-between gap-3 cursor-pointer disabled:cursor-default ${btnStyle}`}
+                              >
+                                <span>
+                                  <span className="font-mono text-xs font-bold mr-2.5 opacity-70">
+                                    {cIdx + 1}.
+                                  </span>
+                                  {choice}
                                 </span>
-                                {choice}
-                              </span>
-                              {quizChecked && isCorrectOption && (
-                                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                              )}
-                              {quizChecked && isSelected && !isCorrectOption && (
-                                <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
+                                {quizChecked && isCorrectOption && (
+                                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                )}
+                                {quizChecked && isSelected && !isCorrectOption && (
+                                  <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
 
-                    {/* Cloze Fill-in-the-blank Input */}
-                    {currentQuiz.kind === 'cloze' && (
-                      <form onSubmit={handleCheckCloze} className="space-y-3">
+                    {/* FORMAT 2: GÕ TỪ (VIỆT → ANH & ANH → VIỆT) */}
+                    {(currentQuiz.kind === 'type_vi_en' || currentQuiz.kind === 'type_en_vi') && (
+                      <form onSubmit={handleCheckTyping} className="space-y-3">
                         <div className="flex flex-col sm:flex-row gap-2">
                           <input
+                            key={currentQuiz.id}
                             type="text"
                             autoFocus
-                            value={clozeInput}
-                            onChange={(e) => setClozeInput(e.target.value)}
-                            disabled={quizChecked}
-                            placeholder="Nhập từ tiếng Anh còn thiếu rồi nhấn Enter..."
+                            value={typingInput}
+                            onChange={(e) => setTypingInput(e.target.value)}
+                            readOnly={quizChecked}
+                            placeholder={
+                              currentQuiz.kind === 'type_vi_en'
+                                ? 'Gõ từ tiếng Anh tương ứng rồi nhấn Enter...'
+                                : 'Gõ nghĩa tiếng Việt (ví dụ: hợp đồng) rồi nhấn Enter...'
+                            }
                             className="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
                           />
                           {!quizChecked ? (
                             <button
                               type="submit"
-                              disabled={!clozeInput.trim()}
+                              disabled={!typingInput.trim()}
                               className="px-5 py-2.5 rounded-xl bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
                             >
                               Kiểm tra (Enter)
@@ -2413,27 +2589,39 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
                               onClick={handleNextQuizQuestion}
                               className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                             >
-                              Câu tiếp theo (Enter)
+                              {quizIdx + 1 < quizSession.length ? 'Câu tiếp theo (Enter)' : 'Xem tổng kết (Enter)'}
                               <ArrowRight className="w-3.5 h-3.5" />
                             </button>
                           )}
                         </div>
 
                         {!quizChecked && (
-                          <div className="flex items-center justify-between text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-3">
+                              <button
+                                type="button"
+                                onClick={() => setShowTypingHint((v) => !v)}
+                                className="text-sky-700 dark:text-sky-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                {showTypingHint ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                {showTypingHint ? 'Ẩn gợi ý' : 'Gợi ý chữ cái đầu'}
+                              </button>
+                              {showTypingHint && (
+                                <span className="font-mono text-amber-700 dark:text-amber-300">
+                                  {currentQuiz.kind === 'type_vi_en'
+                                    ? `Bắt đầu bằng "${currentQuiz.wordItem.word.slice(0, 2)}..." (${currentQuiz.wordItem.word.length} ký tự)`
+                                    : `Gợi ý nghĩa: "${currentQuiz.wordItem.meaningVi.split(/[,;/]/)[0].trim().slice(0, 4)}..."`}
+                                </span>
+                              )}
+                            </div>
+
                             <button
                               type="button"
-                              onClick={() => setShowClozeLetterHint((v) => !v)}
-                              className="text-sky-700 dark:text-sky-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                              onClick={handleSkipQuizQuestion}
+                              className="text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-300 underline cursor-pointer"
                             >
-                              {showClozeLetterHint ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                              {showClozeLetterHint ? 'Ẩn gợi ý chữ cái' : 'Gợi ý chữ cái đầu'}
+                              Quên từ · Xem đáp án
                             </button>
-                            {showClozeLetterHint && (
-                              <span className="font-mono text-amber-700 dark:text-amber-300">
-                                Bắt đầu bằng "{currentQuiz.wordItem.word.slice(0, 2)}..." ({currentQuiz.wordItem.word.length} ký tự)
-                              </span>
-                            )}
                           </div>
                         )}
                       </form>
@@ -2448,9 +2636,11 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
                             : 'bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-600/50 text-rose-900 dark:text-rose-100'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-bold">
-                            {quizWasCorrect ? 'Chính xác!' : 'Chưa đúng — Xem đáp án chuẩn:'}
+                            {quizWasCorrect
+                              ? 'Chính xác!'
+                              : `Chưa đúng — Đáp án chuẩn: "${currentQuiz.standardAnswerDisplay}"`}
                           </span>
                           <button
                             type="button"
@@ -2458,18 +2648,18 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
                             className="text-xs font-semibold inline-flex items-center gap-1 underline cursor-pointer"
                           >
                             <Volume2 className="w-3.5 h-3.5" />
-                            Nghe câu hoàn chỉnh
+                            Nghe câu ví dụ
                           </button>
                         </div>
                         <p className="text-xs leading-relaxed">{currentQuiz.explanationVi}</p>
-                        {currentQuiz.kind !== 'cloze' && (
+                        {(currentQuiz.kind === 'mcq_en_vi' || currentQuiz.kind === 'mcq_vi_en') && (
                           <div className="pt-1 flex justify-end">
                             <button
                               type="button"
                               onClick={handleNextQuizQuestion}
                               className="px-4 py-2 rounded-lg bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                             >
-                              Câu tiếp theo
+                              {quizIdx + 1 < quizSession.length ? 'Câu tiếp theo (Enter)' : 'Xem tổng kết (Enter)'}
                               <ArrowRight className="w-3.5 h-3.5" />
                             </button>
                           </div>
