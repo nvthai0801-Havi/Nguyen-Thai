@@ -24,6 +24,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { CURRICULUM_CATEGORIES } from '../data/curriculum';
+import { getCategoryBentoStyle, getCategoryImage, getYoutubeThumbnail } from '../data/mediaImages';
 import {
   CefrLevel,
   CurriculumTopic,
@@ -50,11 +51,14 @@ import {
   stopActiveAudio,
 } from '../utils/audio';
 import { ClickableTranscript } from './ClickableTranscript';
+import { CategoryArtwork, FeatureCardArtwork } from './MascotIllustrations';
 import { PronunciationResultPanel } from './PronunciationResultPanel';
 import { WaveformMeter } from './WaveformMeter';
 
 interface ScenariosViewProps {
   scenarios: ScenarioItem[];
+  languageMode?: LanguageMode;
+  onChangeLanguageMode?: (mode: LanguageMode) => void;
   onCreateCustomScenario: (scenario: ScenarioItem) => Promise<void>;
   onSaveCompletedSession: (session: Omit<PracticeSessionRecord, 'id' | 'createdAtMs'>, xpEarned: number) => Promise<void>;
   onSaveMistake?: (mistake: Omit<MistakeReviewRecord, 'id' | 'createdAtMs' | 'reviewed'>) => Promise<void>;
@@ -90,6 +94,8 @@ function getSpeakerAutoGender(lines: ShadowingLine[], idx: number): VoiceGender 
 
 export const ScenariosView: React.FC<ScenariosViewProps> = ({
   scenarios,
+  languageMode: propLanguageMode,
+  onChangeLanguageMode,
   onCreateCustomScenario,
   onSaveCompletedSession,
   onSaveMistake,
@@ -110,7 +116,12 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
 
   // Flow 3 Roleplay & Voice Configuration
   const [rolesSwapped, setRolesSwapped] = useState(false);
-  const [languageMode, setLanguageMode] = useState<LanguageMode>('bilingual');
+  const [localLanguageMode, setLocalLanguageMode] = useState<LanguageMode>('bilingual');
+  const languageMode = propLanguageMode ?? localLanguageMode;
+  const setLanguageMode = (mode: LanguageMode) => {
+    setLocalLanguageMode(mode);
+    onChangeLanguageMode?.(mode);
+  };
   const [roleplayLevel, setRoleplayLevel] = useState<CefrLevel>('B1');
   const [regeneratingLevel, setRegeneratingLevel] = useState(false);
   const [voiceAccent, setVoiceAccent] = useState<VoiceAccent>(initialVoicePrefs.accent);
@@ -601,35 +612,73 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
   if (!activeScenario) {
     return (
       <div className="space-y-8">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-          <div>
-            <div className="text-xs text-sky-300 font-medium">
-              Flow 3 · Nghe & Nhại theo → Chọn vai & Độ khó A1–C1 → AI Roleplay → Sửa lỗi vào Review
+        <section className="hero-grid-bg rounded-3xl border border-slate-200/80 dark:border-slate-800 px-5 py-6 md:px-8 md:py-7 shadow-xs">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            <div className="flex items-start gap-4 max-w-2xl">
+              <div className="hidden sm:flex w-20 h-20 rounded-2xl bg-[#FFEDD5] dark:bg-orange-950/45 border border-orange-200/80 dark:border-orange-800/60 items-center justify-center shrink-0 p-1.5">
+                <FeatureCardArtwork variant="roleplay" />
+              </div>
+              <div>
+                <div className="text-xs text-sky-700 dark:text-sky-300 font-semibold">
+                  Nghe &amp; Nhại theo → Chọn vai &amp; Độ khó A1–C1 → AI Roleplay → Sửa lỗi vào Review
+                </div>
+                <h1 className="text-2xl md:text-3xl font-bold text-[#243658] dark:text-slate-50 tracking-tight leading-snug mt-1">
+                  <span className="inline-block bg-[#FDE047] dark:bg-amber-400 text-[#1E293B] px-2.5 py-0.5 rounded-lg -rotate-1 mr-1.5">
+                    AI Roleplay
+                  </span>
+                  &amp; Tình Huống Thực Tế
+                </h1>
+                <p className="text-sm text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed">
+                  Luyện nghe và nhại theo hội thoại mẫu trước, sau đó tự chọn vai nhân vật, độ khó A1–C1 và chế độ Song ngữ / English Only để đối đáp cùng AI.
+                </p>
+              </div>
             </div>
-            <h1 className="text-2xl md:text-3xl font-semibold text-slate-50 mt-1">
-              AI Roleplay & Tình Huống Thực Tế
-            </h1>
-            <p className="text-sm text-slate-400 mt-1 max-w-2xl">
-              Luyện nghe và nhại theo hội thoại mẫu trước, sau đó tự chọn vai nhân vật, độ khó A1–C1 và chế độ Song ngữ / English Only để đối đáp cùng AI.
-            </p>
-          </div>
 
-          <button
-            type="button"
-            onClick={() => setShowAiCreator((v) => !v)}
-            className="px-4 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm rounded-lg transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Tạo tình huống bằng AI
-          </button>
-        </div>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <div className="flex items-center gap-1 p-1 bg-white/95 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 rounded-xl text-xs shadow-xs">
+                <Languages className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 ml-1 mr-0.5" />
+                <button
+                  type="button"
+                  onClick={() => setLanguageMode('bilingual')}
+                  className={`px-2.5 py-1.5 rounded-lg cursor-pointer transition-colors ${
+                    languageMode === 'bilingual'
+                      ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Song ngữ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLanguageMode('english_only')}
+                  className={`px-2.5 py-1.5 rounded-lg cursor-pointer transition-colors ${
+                    languageMode === 'english_only'
+                      ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  English Only
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowAiCreator((v) => !v)}
+                className="px-4 py-2.5 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-sm rounded-xl transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+              >
+                <Plus className="w-4 h-4" />
+                Tạo tình huống bằng AI
+              </button>
+            </div>
+          </div>
+        </section>
 
         {showAiCreator && (
           <form
             onSubmit={handleGenerateAiScenario}
-            className="bg-[#1E293B] border border-sky-500/40 rounded-xl p-5 space-y-4"
+            className="bg-white dark:bg-[#1E293B] border border-sky-300 dark:border-sky-500/40 rounded-xl p-5 space-y-4 shadow-sm dark:shadow-none"
           >
-            <div className="flex items-center gap-2 text-sm font-semibold text-sky-300">
+            <div className="flex items-center gap-2 text-sm font-semibold text-sky-700 dark:text-sky-300">
               <Sparkles className="w-4 h-4" />
               AI Biên Soạn Tình Huống Theo Yêu Cầu (A1–C1)
             </div>
@@ -639,12 +688,12 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                 value={aiTopicInput}
                 onChange={(e) => setAiTopicInput(e.target.value)}
                 placeholder="Ví dụ: Xin nghỉ phép gấp với sếp, Báo lỗi máy CNC với nhà cung cấp..."
-                className="md:col-span-8 bg-slate-900 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                className="md:col-span-8 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-sky-500 dark:focus:border-sky-400"
               />
               <select
                 value={aiLevelInput}
                 onChange={(e) => setAiLevelInput(e.target.value as CefrLevel)}
-                className="md:col-span-2 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2.5 text-sm font-mono text-slate-100 focus:outline-none focus:border-sky-400"
+                className="md:col-span-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2.5 text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500 dark:focus:border-sky-400"
               >
                 {CEFR_LEVELS.map((l) => (
                   <option key={l} value={l}>
@@ -655,7 +704,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               <button
                 type="submit"
                 disabled={creatingScenario || !aiTopicInput.trim()}
-                className="md:col-span-2 px-4 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                className="md:col-span-2 px-4 py-2.5 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-sm rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
               >
                 {creatingScenario ? 'Đang tạo...' : 'Tạo bài học'}
               </button>
@@ -664,7 +713,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
         )}
 
         {errorMsg && (
-          <div className="flex items-start gap-2 text-xs text-rose-300 bg-rose-950/40 border border-rose-800/60 rounded-lg p-3">
+          <div className="flex items-start gap-2 text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-lg p-3">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{errorMsg}</span>
           </div>
@@ -673,7 +722,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
         {/* Level Filter Bar + YouTube Source Switch + Standard Voice Selector */}
         <div className="flex flex-col gap-3">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5 p-1 bg-[#1E293B] border border-slate-800 rounded-lg w-fit">
+            <div className="flex flex-wrap items-center gap-1.5 p-1 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-lg w-fit shadow-sm dark:shadow-none">
               {LEVELS.map((lvl) => {
                 const count =
                   lvl === 'ALL'
@@ -688,8 +737,8 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                     onClick={() => setFilterLevel(lvl)}
                     className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
                       filterLevel === lvl
-                        ? 'bg-sky-500 text-slate-950 font-semibold'
-                        : 'text-slate-300 hover:text-white'
+                        ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     {lvl === 'ALL'
@@ -701,12 +750,14 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <div className="flex items-center gap-1 p-1 bg-[#1E293B] border border-slate-800 rounded-lg">
+              <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-lg shadow-sm dark:shadow-none">
                 <button
                   type="button"
                   onClick={() => setSourceFilter('ALL')}
-                  className={`px-2.5 py-1 rounded cursor-pointer ${
-                    sourceFilter === 'ALL' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
+                    sourceFilter === 'ALL'
+                      ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   Toàn bộ kho
@@ -714,10 +765,10 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSourceFilter('YOUTUBE')}
-                  className={`px-2.5 py-1 rounded inline-flex items-center gap-1 cursor-pointer ${
+                  className={`px-2.5 py-1 rounded inline-flex items-center gap-1 cursor-pointer transition-colors ${
                     sourceFilter === 'YOUTUBE'
-                      ? 'bg-emerald-500 text-slate-950 font-semibold'
-                      : 'text-slate-300 hover:text-white'
+                      ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   <Video className="w-3.5 h-3.5" />
@@ -725,13 +776,15 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                 </button>
               </div>
 
-              <div className="flex items-center gap-1 p-1 bg-[#1E293B] border border-slate-800 rounded-lg">
-                <span className="px-2 text-slate-400">Giọng:</span>
+              <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-lg shadow-sm dark:shadow-none">
+                <span className="px-2 text-slate-500 dark:text-slate-400">Giọng:</span>
                 <button
                   type="button"
                   onClick={() => updateVoiceAccent('US')}
-                  className={`px-2.5 py-1 rounded cursor-pointer ${
-                    voiceAccent === 'US' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
+                    voiceAccent === 'US'
+                      ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   Anh - Mỹ (US)
@@ -739,21 +792,25 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                 <button
                   type="button"
                   onClick={() => updateVoiceAccent('UK')}
-                  className={`px-2.5 py-1 rounded cursor-pointer ${
-                    voiceAccent === 'UK' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
+                    voiceAccent === 'UK'
+                      ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   Anh - Anh (UK)
                 </button>
               </div>
 
-              <div className="flex items-center gap-1 p-1 bg-[#1E293B] border border-slate-800 rounded-lg">
-                <span className="px-2 text-slate-400">AI:</span>
+              <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-lg shadow-sm dark:shadow-none">
+                <span className="px-2 text-slate-500 dark:text-slate-400">AI:</span>
                 <button
                   type="button"
                   onClick={() => updateAiVoiceGender('female')}
-                  className={`px-2.5 py-1 rounded cursor-pointer ${
-                    aiVoiceGender === 'female' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
+                    aiVoiceGender === 'female'
+                      ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   Nữ
@@ -761,8 +818,10 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                 <button
                   type="button"
                   onClick={() => updateAiVoiceGender('male')}
-                  className={`px-2.5 py-1 rounded cursor-pointer ${
-                    aiVoiceGender === 'male' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
+                    aiVoiceGender === 'male'
+                      ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   Nam
@@ -774,77 +833,99 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
 
         {/* Scenario Cards Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {filteredScenarios.map((sc) => (
-            <div
-              key={sc.id}
-              className="bg-[#1E293B] border border-slate-700/80 rounded-xl overflow-hidden flex flex-col justify-between hover:border-sky-500/50 transition-colors"
-            >
-              <div>
-                <div className="h-36 bg-slate-900 relative overflow-hidden">
-                  {sc.imageUrl ? (
-                    <img
-                      src={sc.imageUrl}
-                      alt={sc.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover opacity-80"
-                    />
+          {filteredScenarios.map((sc) => {
+            const matchedCat = CURRICULUM_CATEGORIES.find(
+              (c) =>
+                c.titleVi.toLowerCase() === sc.category.toLowerCase() ||
+                sc.category.toLowerCase().includes(c.titleEn.toLowerCase()),
+            );
+            const catId = matchedCat?.id || 'daily_life';
+            const bento = getCategoryBentoStyle(catId);
+            const ytThumb = sc.youtubeVideoId ? getYoutubeThumbnail(sc.youtubeVideoId) : null;
+            return (
+              <div
+                key={sc.id}
+                className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-2xl overflow-hidden flex flex-col justify-between hover:border-[#243658] dark:hover:border-sky-400 transition-all hover:-translate-y-0.5 shadow-xs"
+              >
+                <div>
+                  {ytThumb ? (
+                    <div className="aspect-video bg-slate-950 relative overflow-hidden border-b border-slate-100 dark:border-slate-800">
+                      <img
+                        src={ytThumb}
+                        alt={sc.title}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          e.currentTarget.src = getCategoryImage(sc.category);
+                        }}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
                   ) : (
-                    <div className="w-full h-full bg-gradient-to-br from-slate-800 via-[#15253E] to-slate-900 flex items-center justify-center">
-                      <Theater className="w-10 h-10 text-sky-400/50" />
+                    <div className={`px-5 py-3 flex items-center justify-between border-b border-slate-100 dark:border-slate-700/80 ${bento.pastelBg}`}>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <CategoryArtwork categoryId={catId} className="w-8 h-8 shrink-0" />
+                        <span className={`text-xs font-semibold truncate ${bento.badgeText}`}>
+                          {sc.category}
+                        </span>
+                      </div>
+                      <span className="font-mono text-xs font-bold text-[#243658] dark:text-sky-300 shrink-0">
+                        {sc.level}
+                      </span>
                     </div>
                   )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#1E293B] via-transparent to-transparent" />
-                </div>
 
-                <div className="p-5 space-y-2">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                    <span className="font-mono font-semibold text-sky-300">{sc.level}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{sc.category}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">{sc.shadowingLines.length} câu mẫu</span>
+                  <div className="p-5 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-mono font-semibold text-sky-700 dark:text-sky-300">{sc.level}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{sc.category}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">{sc.shadowingLines.length} câu mẫu</span>
+                    </div>
+                    {sc.channelSource && (
+                      <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                        <Video className="w-3.5 h-3.5 shrink-0" />
+                        <span>Kênh: {sc.channelSource}</span>
+                      </div>
+                    )}
+                    <h3 className="text-lg font-bold text-[#243658] dark:text-slate-100">{sc.titleVi}</h3>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">{sc.title}</div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed pt-1">{sc.descriptionVi}</p>
                   </div>
-                  {sc.channelSource && (
-                    <div className="text-[11px] font-mono text-emerald-300 flex items-center gap-1.5">
-                      <Video className="w-3.5 h-3.5 shrink-0" />
-                      <span>Kênh: {sc.channelSource}</span>
-                    </div>
-                  )}
-                  <h3 className="text-lg font-semibold text-slate-100">{sc.titleVi}</h3>
-                  <div className="text-xs text-slate-400">{sc.title}</div>
-                  <p className="text-xs text-slate-300 leading-relaxed pt-1">{sc.descriptionVi}</p>
+                </div>
+
+                <div className="px-5 pb-5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => openScenario(sc)}
+                    className="w-full px-4 py-2.5 bg-slate-100 hover:bg-[#243658] hover:text-white dark:bg-slate-800 dark:hover:bg-sky-500 dark:hover:text-slate-950 border border-slate-200 dark:border-slate-600 hover:border-[#243658] dark:hover:border-sky-400 text-[#243658] dark:text-slate-100 text-sm font-semibold rounded-xl transition-colors cursor-pointer"
+                  >
+                    Nghe mẫu & Nhập vai AI
+                  </button>
                 </div>
               </div>
-
-              <div className="px-5 pb-5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => openScenario(sc)}
-                  className="w-full px-4 py-2 bg-slate-800 hover:bg-sky-500 hover:text-slate-950 border border-slate-600 hover:border-sky-400 text-slate-100 text-sm font-medium rounded-lg transition-colors cursor-pointer"
-                >
-                  Nghe mẫu & Nhập vai AI
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* 50-Topic Instant Roleplay Launcher across 8 Categories */}
-        <section className="bg-[#1E293B] border border-slate-700/80 rounded-xl p-6 space-y-5">
+        <section className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-2xl p-6 space-y-5 shadow-xs">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div>
-              <div className="text-xs text-sky-300 font-medium">Kho 50 tình huống mở rộng theo 8 lĩnh vực</div>
-              <h2 className="text-xl font-semibold text-slate-100 mt-0.5">
+              <div className="text-xs text-sky-700 dark:text-sky-300 font-semibold">
+                Kho 50 tình huống mở rộng theo 8 lĩnh vực
+              </div>
+              <h2 className="text-xl font-bold text-[#243658] dark:text-slate-100 mt-0.5">
                 Chọn Nhanh Tình Huống Từ 8 Danh Mục
               </h2>
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="text-xs text-slate-400">Độ khó tạo tình huống:</span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">Độ khó tạo tình huống:</span>
               <select
                 value={topicLevel}
                 onChange={(e) => setTopicLevel(e.target.value as CefrLevel)}
-                className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-100"
+                className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100"
               >
                 {CEFR_LEVELS.map((l) => (
                   <option key={l} value={l}>
@@ -855,38 +936,29 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
             {CURRICULUM_CATEGORIES.map((cat) => {
               const active = selectedCatId === cat.id;
+              const bento = getCategoryBentoStyle(cat.id);
               return (
                 <button
                   key={cat.id}
                   type="button"
                   onClick={() => setSelectedCatId(cat.id)}
-                  className={`group relative overflow-hidden rounded-xl border text-left h-24 transition-all cursor-pointer ${
+                  className={`group rounded-2xl overflow-hidden flex flex-col text-left transition-all duration-150 hover:-translate-y-0.5 cursor-pointer bg-white dark:bg-slate-800/90 ${
                     active
-                      ? 'border-sky-400 ring-2 ring-sky-400/30'
-                      : 'border-slate-700/80 hover:border-slate-500'
+                      ? 'border-2 border-[#243658] dark:border-sky-400 shadow-[0_3px_0_#243658] dark:shadow-none'
+                      : 'border border-slate-200 dark:border-slate-700/80 hover:border-[#243658] dark:hover:border-sky-400 shadow-xs'
                   }`}
                 >
-                  <img
-                    src={cat.imageUrl}
-                    alt={cat.titleEn}
-                    referrerPolicy="no-referrer"
-                    className="absolute inset-0 w-full h-full object-cover opacity-55 group-hover:scale-105 transition-transform duration-300"
-                  />
-                  <div
-                    className={`absolute inset-0 ${
-                      active
-                        ? 'bg-gradient-to-t from-slate-950 via-slate-950/65 to-sky-900/30'
-                        : 'bg-gradient-to-t from-slate-950 via-slate-950/70 to-slate-950/30'
-                    }`}
-                  />
-                  <div className="relative z-10 h-full p-2.5 flex flex-col justify-between">
-                    <span className="text-[10px] font-mono text-sky-300">
-                      0{cat.number} · {cat.topics.length} bài
+                  <div className={`w-full px-2.5 py-2.5 flex items-center justify-between gap-1 ${bento.pastelBg}`}>
+                    <CategoryArtwork categoryId={cat.id} className="w-8 h-8 shrink-0" />
+                    <span className={`text-[10px] font-mono font-bold tabular-nums ${bento.badgeText}`}>
+                      0{cat.number} · {cat.topics.length}
                     </span>
-                    <div className="text-xs font-semibold text-slate-100 leading-tight line-clamp-2">
+                  </div>
+                  <div className="px-2.5 py-2 bg-white dark:bg-slate-900/90 border-t border-slate-100 dark:border-slate-700/80 w-full flex-1 flex items-center">
+                    <div className="text-[11px] font-bold text-[#243658] dark:text-slate-100 leading-tight line-clamp-2">
                       {cat.titleVi}
                     </div>
                   </div>
@@ -899,22 +971,24 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
             {selectedCurriculumCategory.topics.map((topic) => (
               <div
                 key={topic.id}
-                className="bg-slate-900/70 border border-slate-800 rounded-lg overflow-hidden flex flex-col justify-between"
+                className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden flex flex-col justify-between"
               >
                 <div className="p-4 space-y-1">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-mono text-sky-300">Gợi ý {topic.defaultLevel}</span>
-                    <span className="text-[11px] text-slate-400">{selectedCurriculumCategory.titleEn}</span>
+                    <span className="font-mono text-sky-700 dark:text-sky-300">Gợi ý {topic.defaultLevel}</span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {selectedCurriculumCategory.titleEn}
+                    </span>
                   </div>
-                  <div className="text-sm font-semibold text-slate-100">{topic.titleVi}</div>
-                  <div className="text-xs text-slate-400">{topic.titleEn}</div>
+                  <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">{topic.titleVi}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">{topic.titleEn}</div>
                 </div>
                 <div className="px-4 pb-4">
                   <button
                     type="button"
                     onClick={() => handleLaunchTopicScenario(topic)}
                     disabled={launchingTopicId !== null}
-                    className="w-full px-3 py-2 bg-slate-800 hover:bg-sky-500 hover:text-slate-950 border border-slate-700 text-xs font-medium text-slate-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                    className="w-full px-3 py-2 bg-white hover:bg-[#243658] hover:text-white dark:bg-slate-800 dark:hover:bg-sky-500 dark:hover:text-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-medium text-[#243658] dark:text-slate-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                   >
                     {launchingTopicId === topic.id
                       ? 'AI đang chuẩn bị...'
@@ -958,24 +1032,26 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               stopFullDialoguePlayback();
               setActiveScenario(null);
             }}
-            className="p-2 bg-[#1E293B] hover:bg-slate-700 border border-slate-700 rounded-lg text-slate-300 cursor-pointer"
+            className="p-2 bg-white dark:bg-[#1E293B] hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300 cursor-pointer shadow-sm dark:shadow-none"
             title="Quay lại danh sách tình huống"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div>
-            <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
-              <span className="font-mono text-sky-300">{roleplayLevel}</span>
+            <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
+              <span className="font-mono text-sky-700 dark:text-sky-300 font-semibold">{roleplayLevel}</span>
               <span aria-hidden="true">·</span>
               <span>{activeScenario.category}</span>
               <span aria-hidden="true">·</span>
               <span>
-                Vai bạn: <span className="text-slate-200">{effectiveUserRole}</span>
+                Vai bạn: <span className="text-slate-800 dark:text-slate-200 font-medium">{effectiveUserRole}</span>
               </span>
               {activeScenario.channelSource && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="font-mono text-emerald-300">Kênh {activeScenario.channelSource}</span>
+                  <span className="font-mono text-emerald-700 dark:text-emerald-300">
+                    Kênh {activeScenario.channelSource}
+                  </span>
                 </>
               )}
               {activeScenario.youtubeVideoId && (
@@ -983,24 +1059,26 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                   href={`https://www.youtube.com/watch?v=${activeScenario.youtubeVideoId}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-200 underline underline-offset-2"
+                  className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-300 hover:text-sky-600 dark:hover:text-sky-200 underline underline-offset-2"
                 >
                   <ExternalLink className="w-3 h-3" />
                   Xem video gốc
                 </a>
               )}
             </div>
-            <h2 className="text-xl font-semibold text-slate-100">{activeScenario.titleVi}</h2>
+            <h2 className="text-xl font-semibold text-[#243658] dark:text-slate-100">{activeScenario.titleVi}</h2>
           </div>
         </div>
 
         {/* 2-Stage Progress Switcher */}
-        <div className="flex items-center gap-1 p-1 bg-[#1E293B] border border-slate-700 rounded-lg w-fit">
+        <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700 rounded-lg w-fit shadow-sm dark:shadow-none">
           <button
             type="button"
             onClick={() => setStage('shadowing')}
             className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              stage === 'shadowing' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+              stage === 'shadowing'
+                ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             1. Nghe & Nhại theo
@@ -1009,7 +1087,9 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
             type="button"
             onClick={enterRoleplayStage}
             className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              stage === 'roleplay' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+              stage === 'roleplay'
+                ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             2. AI Roleplay
@@ -1019,7 +1099,9 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               type="button"
               onClick={() => setStage('rubric')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                stage === 'rubric' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+                stage === 'rubric'
+                  ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950 font-semibold'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               3. Bảng điểm & Sửa lỗi
@@ -1029,17 +1111,17 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
       </div>
 
       {/* Roleplay & Voice Configurator Bar */}
-      <div className="bg-[#1E293B] border border-slate-700/80 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm dark:shadow-none">
         <div className="flex flex-wrap items-center gap-2.5 text-xs">
-          <div className="flex items-center gap-2 bg-slate-900/70 border border-slate-700 rounded-lg px-3 py-1.5">
-            <span className="text-slate-400">Vai của bạn:</span>
-            <strong className="text-sky-300">{effectiveUserRole}</strong>
-            <span className="text-slate-500">vs AI:</span>
-            <strong className="text-emerald-300">{effectiveAiRole}</strong>
+          <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5">
+            <span className="text-slate-500 dark:text-slate-400">Vai của bạn:</span>
+            <strong className="text-sky-700 dark:text-sky-300">{effectiveUserRole}</strong>
+            <span className="text-slate-400 dark:text-slate-500">vs AI:</span>
+            <strong className="text-emerald-700 dark:text-emerald-300">{effectiveAiRole}</strong>
             <button
               type="button"
               onClick={handleSwapRoles}
-              className="ml-1 px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded inline-flex items-center gap-1 cursor-pointer"
+              className="ml-1 px-2 py-1 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded inline-flex items-center gap-1 cursor-pointer"
               title="Đổi vai trò"
             >
               <ArrowLeftRight className="w-3 h-3" />
@@ -1047,15 +1129,15 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-2 bg-slate-900/70 border border-slate-700 rounded-lg px-3 py-1.5">
-            <span className="text-slate-400">Độ khó:</span>
+          <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5">
+            <span className="text-slate-500 dark:text-slate-400">Độ khó:</span>
             <select
               value={roleplayLevel}
               onChange={(e) => setRoleplayLevel(e.target.value as CefrLevel)}
-              className="bg-transparent font-mono font-semibold text-sky-300 focus:outline-none cursor-pointer"
+              className="bg-transparent font-mono font-semibold text-sky-700 dark:text-sky-300 focus:outline-none cursor-pointer"
             >
               {CEFR_LEVELS.map((l) => (
-                <option key={l} value={l} className="bg-slate-900">
+                <option key={l} value={l} className="bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100">
                   {l}
                 </option>
               ))}
@@ -1065,7 +1147,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                 type="button"
                 onClick={handleRegenerateAtDifficulty}
                 disabled={regeneratingLevel}
-                className="px-2 py-0.5 bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 rounded inline-flex items-center gap-1 cursor-pointer"
+                className="px-2 py-0.5 bg-sky-50 dark:bg-sky-500/20 hover:bg-sky-100 dark:hover:bg-sky-500/30 border border-sky-200 dark:border-sky-500/40 text-sky-700 dark:text-sky-200 rounded inline-flex items-center gap-1 cursor-pointer"
               >
                 <RefreshCw className={`w-3 h-3 ${regeneratingLevel ? 'animate-spin' : ''}`} />
                 {regeneratingLevel ? 'Đang tạo...' : `Tạo lại bản ${roleplayLevel}`}
@@ -1076,13 +1158,15 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {/* US / UK Accent Switch */}
-          <div className="flex items-center gap-1 p-1 bg-slate-900/80 border border-slate-700 rounded-lg">
-            <span className="px-1.5 text-slate-400">Giọng:</span>
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 rounded-lg">
+            <span className="px-1.5 text-slate-500 dark:text-slate-400">Giọng:</span>
             <button
               type="button"
               onClick={() => updateVoiceAccent('US')}
-              className={`px-2 py-1 rounded cursor-pointer ${
-                voiceAccent === 'US' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+              className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                voiceAccent === 'US'
+                  ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               Anh-Mỹ
@@ -1090,8 +1174,10 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
             <button
               type="button"
               onClick={() => updateVoiceAccent('UK')}
-              className={`px-2 py-1 rounded cursor-pointer ${
-                voiceAccent === 'UK' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+              className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                voiceAccent === 'UK'
+                  ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               Anh-Anh
@@ -1100,12 +1186,14 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
 
           {/* Male / Female / Auto Dual Voice Switch */}
           {stage === 'shadowing' ? (
-            <div className="flex items-center gap-1 p-1 bg-slate-900/80 border border-slate-700 rounded-lg">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 rounded-lg">
               <button
                 type="button"
                 onClick={() => setShadowVoiceMode('auto')}
-                className={`px-2 py-1 rounded cursor-pointer ${
-                  shadowVoiceMode === 'auto' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+                className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                  shadowVoiceMode === 'auto'
+                    ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950 font-semibold'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 Nam & Nữ
@@ -1113,8 +1201,10 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShadowVoiceMode('female')}
-                className={`px-2 py-1 rounded cursor-pointer ${
-                  shadowVoiceMode === 'female' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+                className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                  shadowVoiceMode === 'female'
+                    ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950 font-semibold'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 Nữ
@@ -1122,21 +1212,25 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShadowVoiceMode('male')}
-                className={`px-2 py-1 rounded cursor-pointer ${
-                  shadowVoiceMode === 'male' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+                className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                  shadowVoiceMode === 'male'
+                    ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950 font-semibold'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 Nam
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-1 p-1 bg-slate-900/80 border border-slate-700 rounded-lg">
-              <span className="px-1.5 text-slate-400">Giọng AI:</span>
+            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 rounded-lg">
+              <span className="px-1.5 text-slate-500 dark:text-slate-400">Giọng AI:</span>
               <button
                 type="button"
                 onClick={() => updateAiVoiceGender('female')}
-                className={`px-2 py-1 rounded cursor-pointer ${
-                  aiVoiceGender === 'female' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+                className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                  aiVoiceGender === 'female'
+                    ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950 font-semibold'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 Nữ
@@ -1144,8 +1238,10 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               <button
                 type="button"
                 onClick={() => updateAiVoiceGender('male')}
-                className={`px-2 py-1 rounded cursor-pointer ${
-                  aiVoiceGender === 'male' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
+                className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                  aiVoiceGender === 'male'
+                    ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950 font-semibold'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 Nam
@@ -1154,13 +1250,15 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
           )}
 
           {/* Language Mode */}
-          <div className="flex items-center gap-1 p-1 bg-slate-900/80 border border-slate-700 rounded-lg">
-            <Languages className="w-3.5 h-3.5 text-slate-400 ml-1 mr-0.5" />
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 rounded-lg">
+            <Languages className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 ml-1 mr-0.5" />
             <button
               type="button"
               onClick={() => setLanguageMode('bilingual')}
-              className={`px-2 py-1 rounded cursor-pointer ${
-                languageMode === 'bilingual' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300'
+              className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                languageMode === 'bilingual'
+                  ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                  : 'text-slate-600 dark:text-slate-300'
               }`}
             >
               Song ngữ
@@ -1168,8 +1266,10 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
             <button
               type="button"
               onClick={() => setLanguageMode('english_only')}
-              className={`px-2 py-1 rounded cursor-pointer ${
-                languageMode === 'english_only' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300'
+              className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                languageMode === 'english_only'
+                  ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                  : 'text-slate-600 dark:text-slate-300'
               }`}
             >
               English Only
@@ -1179,7 +1279,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
       </div>
 
       {errorMsg && (
-        <div className="flex items-start gap-2 text-xs text-rose-300 bg-rose-950/40 border border-rose-800/60 rounded-lg p-3">
+        <div className="flex items-start gap-2 text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-lg p-3">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{errorMsg}</span>
         </div>
@@ -1188,11 +1288,11 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
       {/* STAGE 1: SHADOWING MODE */}
       {stage === 'shadowing' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          <div className="lg:col-span-7 bg-[#1E293B] border border-slate-700/80 rounded-xl p-6 flex flex-col justify-between gap-6">
+          <div className="lg:col-span-7 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-6 flex flex-col justify-between gap-6 shadow-sm dark:shadow-none">
             <div className="space-y-5">
-              <div className="flex items-center justify-between text-xs text-slate-400">
+              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                 <span>
-                  Câu <span className="font-mono tabular-nums text-slate-200">{lineIdx + 1}/{activeScenario.shadowingLines.length}</span> · Nhân vật: <span className="text-slate-200">{currentLine.speaker}</span> · Giọng {voiceAccent} {resolveLineGender(lineIdx) === 'female' ? 'Nữ' : 'Nam'}
+                  Câu <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200 font-semibold">{lineIdx + 1}/{activeScenario.shadowingLines.length}</span> · Nhân vật: <span className="text-slate-800 dark:text-slate-200 font-medium">{currentLine.speaker}</span> · Giọng {voiceAccent} {resolveLineGender(lineIdx) === 'female' ? 'Nữ' : 'Nam'}
                 </span>
                 <div className="flex items-center gap-1">
                   {([0.75, 1.0, 1.25] as const).map((spd) => (
@@ -1200,8 +1300,10 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                       key={spd}
                       type="button"
                       onClick={() => setSpeed(spd)}
-                      className={`px-2 py-1 rounded text-xs font-mono tabular-nums cursor-pointer ${
-                        speed === spd ? 'bg-sky-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'
+                      className={`px-2 py-1 rounded text-xs font-mono tabular-nums cursor-pointer transition-colors ${
+                        speed === spd
+                          ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                       }`}
                     >
                       {spd}x
@@ -1210,20 +1312,22 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                 </div>
               </div>
 
-              <div className="bg-slate-900/70 border border-slate-700/70 rounded-xl p-5 space-y-3">
+              <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/70 rounded-xl p-5 space-y-3">
                 <ClickableTranscript
                   text={currentLine.en}
                   isPlaying={isPlayingLine}
                   progressRatio={lineProgress}
                   onWordClick={onLookupWord}
-                  className="text-xl md:text-2xl font-medium text-slate-50 leading-relaxed"
+                  className="text-xl md:text-2xl font-medium text-slate-900 dark:text-slate-50 leading-relaxed"
                 />
-                <div className="font-mono text-xs text-sky-300/90">{currentLine.ipa}</div>
-                {languageMode === 'bilingual' && <div className="text-sm text-slate-300">{currentLine.vi}</div>}
+                <div className="font-mono text-xs text-sky-700 dark:text-sky-300/90">{currentLine.ipa}</div>
+                {languageMode === 'bilingual' && (
+                  <div className="text-sm text-slate-600 dark:text-slate-300">{currentLine.vi}</div>
+                )}
               </div>
 
               <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs text-slate-400">
+                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                   <span>Danh sách câu trong tình huống ({activeScenario.shadowingLines.length} câu)</span>
                   <div className="flex items-center gap-1">
                     <button
@@ -1233,7 +1337,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                         setLineIdx((i) => Math.max(0, i - 1));
                         setPronFeedback(null);
                       }}
-                      className="px-2 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 rounded text-slate-200 inline-flex items-center gap-0.5 cursor-pointer"
+                      className="px-2 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 rounded text-slate-700 dark:text-slate-200 inline-flex items-center gap-0.5 cursor-pointer"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                       Trước
@@ -1245,7 +1349,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                         setLineIdx((i) => Math.min(activeScenario.shadowingLines.length - 1, i + 1));
                         setPronFeedback(null);
                       }}
-                      className="px-2 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 rounded text-slate-200 inline-flex items-center gap-0.5 cursor-pointer"
+                      className="px-2 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 rounded text-slate-700 dark:text-slate-200 inline-flex items-center gap-0.5 cursor-pointer"
                     >
                       Tiếp
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -1269,19 +1373,19 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                         }}
                         className={`w-full text-left px-3 py-2 rounded-lg text-xs border transition-colors flex items-center justify-between gap-2 cursor-pointer ${
                           idx === lineIdx
-                            ? 'bg-sky-500/15 border-sky-400/60 text-slate-100'
-                            : 'bg-slate-900/50 border-slate-800 text-slate-400 hover:text-slate-200'
+                            ? 'bg-sky-50 border-sky-400 text-[#243658] dark:bg-sky-500/15 dark:border-sky-400/60 dark:text-slate-100'
+                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:text-slate-900 dark:bg-slate-900/50 dark:border-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                         }`}
                       >
                         <span className="truncate">
                           <span className="font-mono mr-2 tabular-nums">{idx + 1}.</span>
-                          <span className="text-sky-300/90 mr-1.5">
+                          <span className="text-sky-700 dark:text-sky-300/90 mr-1.5 font-medium">
                             [{l.speaker} · {lineGender === 'female' ? 'Nữ' : 'Nam'}]
                           </span>
                           {l.en}
                         </span>
                         {completedLineIndices.includes(idx) && (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                         )}
                       </button>
                     );
@@ -1290,15 +1394,15 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               </div>
             </div>
 
-            <div className="pt-4 border-t border-slate-700/80 flex flex-wrap items-center justify-between gap-3">
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-700/80 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => handlePlayShadowLine(lineIdx)}
                   disabled={isRecording}
-                  className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-sm font-medium rounded-lg inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                  className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-100 text-sm font-medium rounded-lg inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
                 >
-                  <Volume2 className="w-4 h-4 text-sky-400" />
+                  <Volume2 className="w-4 h-4 text-sky-600 dark:text-sky-400" />
                   {isPlayingLine && !isPlayingAll
                     ? 'Đang đọc...'
                     : `Nghe mẫu (${voiceAccent} · ${resolveLineGender(lineIdx) === 'female' ? 'Nữ' : 'Nam'})`}
@@ -1310,18 +1414,18 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                   disabled={isRecording}
                   className={`px-3.5 py-2 border text-sm font-medium rounded-lg inline-flex items-center gap-2 whitespace-nowrap cursor-pointer ${
                     isPlayingAll
-                      ? 'bg-amber-500/20 border-amber-400 text-amber-200 hover:bg-amber-500/30'
-                      : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
+                      ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100 dark:bg-amber-500/20 dark:border-amber-400 dark:text-amber-200 dark:hover:bg-amber-500/30'
+                      : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-100'
                   }`}
                 >
                   {isPlayingAll ? (
                     <>
-                      <Square className="w-3.5 h-3.5 text-amber-300" />
+                      <Square className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300" />
                       Dừng toàn bài
                     </>
                   ) : (
                     <>
-                      <Play className="w-4 h-4 text-emerald-400" />
+                      <Play className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                       Nghe toàn bài
                     </>
                   )}
@@ -1333,8 +1437,8 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                   disabled={analyzingPron}
                   className={`px-3.5 py-2 text-sm font-semibold rounded-lg inline-flex items-center gap-2 whitespace-nowrap cursor-pointer ${
                     isRecording
-                      ? 'bg-rose-500 hover:bg-rose-400 text-white'
-                      : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                      ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                      : 'bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950'
                   }`}
                 >
                   {isRecording ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -1345,10 +1449,10 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                   type="button"
                   onClick={handleNextShadowLine}
                   disabled={lineIdx >= activeScenario.shadowingLines.length - 1}
-                  className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-sm font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40 cursor-pointer"
+                  className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-100 text-sm font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40 cursor-pointer"
                 >
                   Câu tiếp theo
-                  <ChevronRight className="w-4 h-4 text-sky-400" />
+                  <ChevronRight className="w-4 h-4 text-sky-600 dark:text-sky-400" />
                 </button>
                 {isRecording && <WaveformMeter level={micLevel} active={isRecording} />}
               </div>
@@ -1356,7 +1460,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               <button
                 type="button"
                 onClick={enterRoleplayStage}
-                className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-semibold rounded-lg whitespace-nowrap cursor-pointer"
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 text-sm font-semibold rounded-lg whitespace-nowrap cursor-pointer"
               >
                 Sang Chặng 2: AI Roleplay
               </button>
@@ -1364,16 +1468,16 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
           </div>
 
           {/* Right Zone: Study Vocabulary & Patterns OR Pronunciation Feedback */}
-          <div className="lg:col-span-5 bg-[#1E293B] border border-slate-700/80 rounded-xl p-6 flex flex-col gap-4">
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-700/80">
-              <div className="flex items-center gap-1 p-1 bg-slate-900/80 border border-slate-700 rounded-lg text-xs">
+          <div className="lg:col-span-5 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-6 flex flex-col gap-4 shadow-sm dark:shadow-none">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-700/80">
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 rounded-lg text-xs">
                 <button
                   type="button"
                   onClick={() => setStage1RightTab('study')}
-                  className={`px-2.5 py-1 rounded inline-flex items-center gap-1.5 cursor-pointer ${
+                  className={`px-2.5 py-1 rounded inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                     stage1RightTab === 'study'
-                      ? 'bg-sky-500 text-slate-950 font-semibold'
-                      : 'text-slate-300 hover:text-white'
+                      ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   <BookOpen className="w-3.5 h-3.5" />
@@ -1382,10 +1486,10 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setStage1RightTab('feedback')}
-                  className={`px-2.5 py-1 rounded cursor-pointer ${
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
                     stage1RightTab === 'feedback'
-                      ? 'bg-sky-500 text-slate-950 font-semibold'
-                      : 'text-slate-300 hover:text-white'
+                      ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   Chấm phát âm {pronFeedback ? `(${pronFeedback.ipaAccuracyPercent ?? pronFeedback.score}% IPA)` : ''}
@@ -1396,18 +1500,18 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
             {stage1RightTab === 'study' ? (
               <div className="space-y-4 overflow-y-auto max-h-[520px] pr-1">
                 <div>
-                  <div className="text-xs text-slate-400">Trọng tâm phát âm câu {lineIdx + 1}</div>
-                  <p className="text-xs text-amber-300 mt-1">{currentLine.focusPhoneme}</p>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">Trọng tâm phát âm câu {lineIdx + 1}</div>
+                  <p className="text-xs text-amber-700 dark:text-amber-300 mt-1 font-medium">{currentLine.focusPhoneme}</p>
                 </div>
 
                 {activeStudyVocab.length === 0 && activeStudyPhrases.length === 0 ? (
-                  <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 space-y-3 text-xs text-slate-300">
+                  <div className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3 text-xs text-slate-600 dark:text-slate-300">
                     <p>Chưa có danh sách từ vựng & mẫu câu tóm tắt cho tình huống này.</p>
                     <button
                       type="button"
                       onClick={handleGenerateStudyGuide}
                       disabled={loadingGuide}
-                      className="px-3 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      className="px-3 py-2 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       {loadingGuide ? 'AI đang trích xuất...' : 'AI gợi ý từ vựng & mẫu câu'}
@@ -1416,27 +1520,27 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                 ) : (
                   <>
                     <div className="space-y-2">
-                      <div className="text-xs font-semibold text-sky-300">
+                      <div className="text-xs font-semibold text-sky-700 dark:text-sky-300">
                         Từ vựng cần học ({activeStudyVocab.length})
                       </div>
                       <div className="space-y-2">
                         {activeStudyVocab.map((v, idx) => (
                           <div
                             key={`${v.word}-${idx}`}
-                            className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 space-y-1 text-xs"
+                            className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-1 text-xs"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => onLookupWord(v.word, v.exampleEn || currentLine.en)}
-                                  className="font-semibold text-slate-100 hover:text-sky-300 underline decoration-slate-600 underline-offset-2 cursor-pointer"
+                                  className="font-semibold text-slate-900 dark:text-slate-100 hover:text-sky-700 dark:hover:text-sky-300 underline decoration-slate-400 dark:decoration-slate-600 underline-offset-2 cursor-pointer"
                                 >
                                   {v.word}
                                 </button>
-                                <span className="font-mono text-sky-300/90">{v.ipa}</span>
+                                <span className="font-mono text-sky-700 dark:text-sky-300/90">{v.ipa}</span>
                                 {v.partOfSpeech && (
-                                  <span className="text-slate-400 italic">({v.partOfSpeech})</span>
+                                  <span className="text-slate-500 dark:text-slate-400 italic">({v.partOfSpeech})</span>
                                 )}
                               </div>
                               <button
@@ -1444,31 +1548,31 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                                 onClick={() =>
                                   playTtsAudio(v.word, { accent: voiceAccent, gender: aiVoiceGender }).catch(() => {})
                                 }
-                                className="p-1 text-slate-400 hover:text-sky-300 cursor-pointer shrink-0"
+                                className="p-1 text-slate-500 dark:text-slate-400 hover:text-sky-700 dark:hover:text-sky-300 cursor-pointer shrink-0"
                                 title="Nghe phát âm từ"
                               >
                                 <Volume2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
-                            <div className="text-slate-200">{v.meaningVi}</div>
-                            {v.exampleEn && <div className="text-slate-400 italic">"{v.exampleEn}"</div>}
+                            <div className="text-slate-800 dark:text-slate-200">{v.meaningVi}</div>
+                            {v.exampleEn && <div className="text-slate-500 dark:text-slate-400 italic">"{v.exampleEn}"</div>}
                           </div>
                         ))}
                       </div>
                     </div>
 
-                    <div className="space-y-2 pt-2 border-t border-slate-700/70">
-                      <div className="text-xs font-semibold text-emerald-300">
+                    <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-700/70">
+                      <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
                         Mẫu câu cần học ({activeStudyPhrases.length})
                       </div>
                       <div className="space-y-2">
                         {activeStudyPhrases.map((p, idx) => (
                           <div
                             key={`${p.phrase}-${idx}`}
-                            className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 space-y-1 text-xs"
+                            className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-1 text-xs"
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <span className="font-semibold text-emerald-300">{p.phrase}</span>
+                              <span className="font-semibold text-emerald-700 dark:text-emerald-300">{p.phrase}</span>
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1477,15 +1581,15 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                                     gender: aiVoiceGender,
                                   }).catch(() => {})
                                 }
-                                className="p-1 text-slate-400 hover:text-emerald-300 cursor-pointer shrink-0"
+                                className="p-1 text-slate-500 dark:text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer shrink-0"
                                 title="Nghe mẫu câu"
                               >
                                 <Volume2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
-                            <div className="text-slate-200">{p.meaningVi}</div>
-                            {p.usageNoteVi && <div className="text-slate-400">{p.usageNoteVi}</div>}
-                            {p.exampleEn && <div className="text-sky-300/90 italic">VD: "{p.exampleEn}"</div>}
+                            <div className="text-slate-800 dark:text-slate-200">{p.meaningVi}</div>
+                            {p.usageNoteVi && <div className="text-slate-500 dark:text-slate-400">{p.usageNoteVi}</div>}
+                            {p.exampleEn && <div className="text-sky-700 dark:text-sky-300/90 italic">VD: "{p.exampleEn}"</div>}
                           </div>
                         ))}
                       </div>
@@ -1496,8 +1600,8 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
             ) : (
               <div className="space-y-4">
                 <div>
-                  <div className="text-xs text-slate-400">Trọng tâm phát âm câu này</div>
-                  <p className="text-sm text-amber-300 mt-1">{currentLine.focusPhoneme}</p>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">Trọng tâm phát âm câu này</div>
+                  <p className="text-sm text-amber-700 dark:text-amber-300 mt-1 font-medium">{currentLine.focusPhoneme}</p>
                 </div>
 
                 {pronFeedback ? (
@@ -1508,10 +1612,10 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                     onWordLookup={(w) => onLookupWord(w, currentLine.en)}
                   />
                 ) : (
-                  <div className="pt-4 border-t border-slate-700/80 text-sm text-slate-400 leading-relaxed">
-                    Hãy bấm <strong className="text-slate-200">Nghe mẫu</strong> hoặc{' '}
-                    <strong className="text-slate-200">Nghe toàn bài</strong> để làm quen nhịp điệu, sau đó bấm{' '}
-                    <strong className="text-slate-200">Nói nhại theo</strong>. Khi sẵn sàng, chuyển sang Chặng 2 để nhập vai cùng AI.
+                  <div className="pt-4 border-t border-slate-200 dark:border-slate-700/80 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Hãy bấm <strong className="text-slate-900 dark:text-slate-200">Nghe mẫu</strong> hoặc{' '}
+                    <strong className="text-slate-900 dark:text-slate-200">Nghe toàn bài</strong> để làm quen nhịp điệu, sau đó bấm{' '}
+                    <strong className="text-slate-900 dark:text-slate-200">Nói nhại theo</strong>. Khi sẵn sàng, chuyển sang Chặng 2 để nhập vai cùng AI.
                   </div>
                 )}
               </div>
@@ -1523,22 +1627,22 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
       {/* STAGE 2: ROLEPLAY WITH AI */}
       {stage === 'roleplay' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          <div className="lg:col-span-8 bg-[#1E293B] border border-slate-700/80 rounded-xl p-6 flex flex-col justify-between gap-4 min-h-[460px]">
-            <div className="flex items-center justify-between border-b border-slate-700/80 pb-3">
-              <div className="text-xs text-slate-300">
-                Bạn nhập vai <strong className="text-sky-300">{effectiveUserRole}</strong> · AI đóng vai{' '}
-                <strong className="text-emerald-300">{effectiveAiRole}</strong>
+          <div className="lg:col-span-8 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-6 flex flex-col justify-between gap-4 min-h-[460px] shadow-sm dark:shadow-none">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700/80 pb-3">
+              <div className="text-xs text-slate-600 dark:text-slate-300">
+                Bạn nhập vai <strong className="text-sky-700 dark:text-sky-300">{effectiveUserRole}</strong> · AI đóng vai{' '}
+                <strong className="text-emerald-700 dark:text-emerald-300">{effectiveAiRole}</strong>
               </div>
               {languageMode === 'bilingual' ? (
                 <button
                   type="button"
                   onClick={() => setShowViTranslation((v) => !v)}
-                  className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                  className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer"
                 >
                   {showViTranslation ? 'Ẩn dịch tiếng Việt' : 'Hiện dịch tiếng Việt'}
                 </button>
               ) : (
-                <span className="text-xs font-mono text-amber-300">English Only Mode</span>
+                <span className="text-xs font-mono text-amber-700 dark:text-amber-300">English Only Mode</span>
               )}
             </div>
 
@@ -1548,24 +1652,24 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                   key={idx}
                   className={`flex flex-col ${turn.speaker === 'user' ? 'items-end' : 'items-start'}`}
                 >
-                  <div className="text-[11px] text-slate-400 mb-1">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                     {turn.roleName}
                     {turn.turnScore !== undefined && (
-                      <span className="ml-2 font-mono text-sky-300">· {turn.turnScore}/100</span>
+                      <span className="ml-2 font-mono text-sky-700 dark:text-sky-300 font-semibold">· {turn.turnScore}/100</span>
                     )}
                   </div>
                   <div
                     className={`max-w-[85%] rounded-xl p-3.5 border text-sm space-y-1.5 ${
                       turn.speaker === 'user'
-                        ? 'bg-sky-500/15 border-sky-500/40 text-slate-100'
-                        : 'bg-slate-900/80 border-slate-700 text-slate-100'
+                        ? 'bg-sky-50 border-sky-200 text-slate-900 dark:bg-sky-500/15 dark:border-sky-500/40 dark:text-slate-100'
+                        : 'bg-slate-50 border-slate-200 text-slate-900 dark:bg-slate-900/80 dark:border-slate-700 dark:text-slate-100'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <ClickableTranscript
                         text={turn.text}
                         onWordClick={onLookupWord}
-                        className="text-sm leading-relaxed text-slate-100"
+                        className="text-sm leading-relaxed text-slate-900 dark:text-slate-100"
                       />
                       {turn.speaker === 'ai' && (
                         <button
@@ -1573,7 +1677,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                           onClick={() =>
                             playTtsAudio(turn.text, { accent: voiceAccent, gender: aiVoiceGender })
                           }
-                          className="p-1 text-slate-400 hover:text-sky-300 shrink-0 cursor-pointer"
+                          className="p-1 text-slate-500 dark:text-slate-400 hover:text-sky-700 dark:hover:text-sky-300 shrink-0 cursor-pointer"
                           title={`Nghe lại câu AI (${voiceAccent} · ${aiVoiceGender === 'female' ? 'Nữ' : 'Nam'})`}
                         >
                           <Volume2 className="w-4 h-4" />
@@ -1581,14 +1685,14 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                       )}
                     </div>
                     {!hideViInRoleplay && turn.translationVi && (
-                      <div className="text-xs text-slate-400">{turn.translationVi}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">{turn.translationVi}</div>
                     )}
                     {turn.coachingVi && (
-                      <div className="pt-1.5 border-t border-sky-500/20 text-xs text-amber-300">
+                      <div className="pt-1.5 border-t border-sky-200 dark:border-sky-500/20 text-xs text-amber-700 dark:text-amber-300">
                         {languageMode === 'english_only' ? 'Coach: ' : 'Góp ý: '}
                         {turn.coachingVi}
                         {turn.betterAlternativeEn && (
-                          <div className="text-emerald-300 mt-0.5">
+                          <div className="text-emerald-700 dark:text-emerald-300 mt-0.5 font-medium">
                             {languageMode === 'english_only' ? 'More natural: ' : 'Cách nói tự nhiên hơn: '}"
                             {turn.betterAlternativeEn}"
                           </div>
@@ -1599,23 +1703,27 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                 </div>
               ))}
               {processingRoleplay && (
-                <div className="text-xs text-sky-300 italic">AI đang lắng nghe và phản hồi trong vai nhân vật...</div>
+                <div className="text-xs text-sky-700 dark:text-sky-300 italic">
+                  AI đang lắng nghe và phản hồi trong vai nhân vật...
+                </div>
               )}
             </div>
 
             {suggestedHint && (
-              <div className="text-xs bg-slate-900/70 border border-slate-700 rounded-lg px-3 py-2 text-slate-300">
-                Gợi ý đáp lại: <span className="text-sky-300">"{suggestedHint}"</span>
+              <div className="text-xs bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-700 dark:text-slate-300">
+                Gợi ý đáp lại: <span className="text-sky-700 dark:text-sky-300 font-medium">"{suggestedHint}"</span>
               </div>
             )}
 
-            <div className="pt-3 border-t border-slate-700/80 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-700/80 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <button
                 type="button"
                 onClick={handleRoleplayMicToggle}
                 disabled={processingRoleplay}
                 className={`px-4 py-2.5 text-sm font-semibold rounded-lg inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-                  isRecording ? 'bg-rose-500 text-white' : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                  isRecording
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950'
                 }`}
               >
                 {isRecording ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -1636,12 +1744,12 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                   onChange={(e) => setTextReply(e.target.value)}
                   disabled={processingRoleplay || isRecording}
                   placeholder="Hoặc gõ câu trả lời tiếng Anh..."
-                  className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                  className="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-sky-500 dark:focus:border-sky-400"
                 />
                 <button
                   type="submit"
                   disabled={processingRoleplay || !textReply.trim()}
-                  className="p-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-slate-200 disabled:opacity-50 cursor-pointer"
+                  className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 disabled:opacity-50 cursor-pointer"
                   title="Gửi văn bản"
                 >
                   <Send className="w-4 h-4" />
@@ -1650,16 +1758,16 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
             </div>
           </div>
 
-          <div className="lg:col-span-4 bg-[#1E293B] border border-slate-700/80 rounded-xl p-6 flex flex-col justify-between gap-4">
+          <div className="lg:col-span-4 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-6 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none">
             <div className="space-y-4">
-              <div className="flex items-center gap-1 p-1 bg-slate-900/80 border border-slate-700 rounded-lg text-xs w-fit">
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 rounded-lg text-xs w-fit">
                 <button
                   type="button"
                   onClick={() => setStage2RightTab('study')}
-                  className={`px-2.5 py-1 rounded cursor-pointer ${
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
                     stage2RightTab === 'study'
-                      ? 'bg-sky-500 text-slate-950 font-semibold'
-                      : 'text-slate-300 hover:text-white'
+                      ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   Từ & Mẫu câu gợi ý
@@ -1667,10 +1775,10 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setStage2RightTab('guide')}
-                  className={`px-2.5 py-1 rounded cursor-pointer ${
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
                     stage2RightTab === 'guide'
-                      ? 'bg-sky-500 text-slate-950 font-semibold'
-                      : 'text-slate-300 hover:text-white'
+                      ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   Hướng dẫn nhập vai
@@ -1684,44 +1792,44 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                       type="button"
                       onClick={handleGenerateStudyGuide}
                       disabled={loadingGuide}
-                      className="px-3 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      className="px-3 py-2 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       {loadingGuide ? 'AI đang tạo gợi ý...' : 'AI gợi ý từ & mẫu câu'}
                     </button>
                   ) : (
                     <>
-                      <div className="font-semibold text-emerald-300">Mẫu câu áp dụng ngay</div>
+                      <div className="font-semibold text-emerald-700 dark:text-emerald-300">Mẫu câu áp dụng ngay</div>
                       {activeStudyPhrases.map((p, idx) => (
                         <div
                           key={`${p.phrase}-${idx}`}
-                          className="bg-slate-900/70 border border-slate-800 rounded-lg p-2.5 space-y-1.5"
+                          className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5 space-y-1.5"
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <span className="font-semibold text-slate-100">{p.phrase}</span>
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">{p.phrase}</span>
                             <button
                               type="button"
                               onClick={() => setTextReply(p.exampleEn || p.phrase)}
-                              className="px-2 py-0.5 bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-300 rounded whitespace-nowrap cursor-pointer shrink-0"
+                              className="px-2 py-0.5 bg-sky-50 dark:bg-sky-500/20 hover:bg-sky-100 dark:hover:bg-sky-500/30 border border-sky-200 dark:border-sky-500/40 text-sky-700 dark:text-sky-300 rounded whitespace-nowrap cursor-pointer shrink-0 font-medium"
                             >
                               Dùng mẫu
                             </button>
                           </div>
-                          <div className="text-slate-300">{p.meaningVi}</div>
+                          <div className="text-slate-600 dark:text-slate-300">{p.meaningVi}</div>
                         </div>
                       ))}
 
-                      <div className="font-semibold text-sky-300 pt-1">Từ khóa nên dùng</div>
+                      <div className="font-semibold text-sky-700 dark:text-sky-300 pt-1">Từ khóa nên dùng</div>
                       <div className="flex flex-wrap gap-1.5">
                         {activeStudyVocab.map((v, idx) => (
                           <button
                             key={`${v.word}-${idx}`}
                             type="button"
                             onClick={() => onLookupWord(v.word, v.exampleEn || '')}
-                            className="px-2.5 py-1 bg-slate-900 border border-slate-700 hover:border-sky-400 rounded-lg text-slate-200 cursor-pointer"
+                            className="px-2.5 py-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-sky-400 rounded-lg text-slate-800 dark:text-slate-200 cursor-pointer"
                             title={`${v.ipa} — ${v.meaningVi}`}
                           >
-                            {v.word} <span className="text-slate-400">· {v.meaningVi}</span>
+                            {v.word} <span className="text-slate-500 dark:text-slate-400">· {v.meaningVi}</span>
                           </button>
                         ))}
                       </div>
@@ -1730,9 +1838,9 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                 </div>
               ) : (
                 <div className="space-y-3">
-                  <h3 className="text-base font-semibold text-slate-100">Hướng dẫn nhập vai</h3>
-                  <p className="text-xs text-slate-300 leading-relaxed">{activeScenario.descriptionVi}</p>
-                  <div className="text-xs text-slate-400 space-y-1 pt-2">
+                  <h3 className="text-base font-semibold text-[#243658] dark:text-slate-100">Hướng dẫn nhập vai</h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{activeScenario.descriptionVi}</p>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 space-y-1 pt-2">
                     <div>• Nên trao đổi tối thiểu 2–3 lượt để AI trích xuất lỗi sai chính xác.</div>
                     <div>• Bấm vào bất kỳ từ nào trong khung chat để tra từ điển tức thì.</div>
                     <div>• Khi kết thúc, bạn có thể lưu các lỗi sai vào mục Review để ôn lại.</div>
@@ -1745,7 +1853,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               type="button"
               onClick={handleFinishAndEvaluate}
               disabled={evaluatingRubric || turns.filter((t) => t.speaker === 'user').length === 0}
-              className="w-full px-4 py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+              className="w-full px-4 py-3 bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 font-semibold text-sm rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
             >
               {evaluatingRubric ? 'AI đang chấm điểm & lọc lỗi sai...' : 'Kết thúc & Chấm điểm giao tiếp'}
             </button>
@@ -1755,17 +1863,19 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
 
       {/* STAGE 3: FINAL COMMUNICATION RUBRIC + MISTAKES REVIEW SAVE */}
       {stage === 'rubric' && rubric && (
-        <div className="bg-[#1E293B] border border-slate-700/80 rounded-xl p-6 space-y-6">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-700/80 pb-5">
+        <div className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-6 space-y-6 shadow-sm dark:shadow-none">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-700/80 pb-5">
             <div>
-              <div className="text-xs text-emerald-300 font-medium">Đã lưu vào Lịch sử hội thoại để ôn tập</div>
-              <h3 className="text-2xl font-semibold text-slate-50 mt-1">
+              <div className="text-xs text-emerald-700 dark:text-emerald-300 font-medium">
+                Đã lưu vào Lịch sử hội thoại để ôn tập
+              </div>
+              <h3 className="text-2xl font-semibold text-[#243658] dark:text-slate-50 mt-1">
                 Bảng Chấm Điểm & Sửa Lỗi — {activeScenario.titleVi}
               </h3>
             </div>
             <div className="text-left md:text-right">
-              <div className="text-xs text-slate-400">Tổng điểm năng lực</div>
-              <div className="text-4xl font-semibold font-mono tabular-nums text-sky-300">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Tổng điểm năng lực</div>
+              <div className="text-4xl font-semibold font-mono tabular-nums text-sky-700 dark:text-sky-300">
                 {rubric.overallScore}/100
               </div>
             </div>
@@ -1778,29 +1888,29 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               { label: 'Từ vựng ngữ cảnh', val: rubric.vocabulary },
               { label: 'Ngữ pháp', val: rubric.grammar },
             ].map((item) => (
-              <div key={item.label} className="bg-slate-900/70 border border-slate-700/70 rounded-lg p-4">
-                <div className="text-xs text-slate-400">{item.label}</div>
-                <div className="text-2xl font-semibold font-mono tabular-nums text-slate-100 mt-1">
+              <div key={item.label} className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/70 rounded-lg p-4">
+                <div className="text-xs text-slate-500 dark:text-slate-400">{item.label}</div>
+                <div className="text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
                   {item.val}%
                 </div>
               </div>
             ))}
           </div>
 
-          <p className="text-sm text-slate-200 leading-relaxed">{rubric.summaryVi}</p>
+          <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">{rubric.summaryVi}</p>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            <div className="bg-slate-900/60 border border-slate-800 rounded-lg p-4 space-y-2">
-              <div className="text-xs font-semibold text-emerald-300">Điểm làm tốt</div>
-              <ul className="space-y-1.5 text-xs text-slate-300">
+            <div className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2">
+              <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">Điểm làm tốt</div>
+              <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
                 {(Array.isArray(rubric.strengthsVi) ? rubric.strengthsVi : []).map((s, i) => (
                   <li key={i}>• {s}</li>
                 ))}
               </ul>
             </div>
-            <div className="bg-slate-900/60 border border-slate-800 rounded-lg p-4 space-y-2">
-              <div className="text-xs font-semibold text-amber-300">Điểm cần cải thiện</div>
-              <ul className="space-y-1.5 text-xs text-slate-300">
+            <div className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2">
+              <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">Điểm cần cải thiện</div>
+              <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
                 {(Array.isArray(rubric.improvementsVi) ? rubric.improvementsVi : []).map((s, i) => (
                   <li key={i}>• {s}</li>
                 ))}
@@ -1810,8 +1920,8 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
 
           {/* Flow 3: Mistakes & Upgrades + Save to Review */}
           {Array.isArray(rubric.mistakes) && rubric.mistakes.length > 0 && (
-            <div className="space-y-3 pt-2 border-t border-slate-700/80">
-              <div className="text-sm font-semibold text-amber-300">
+            <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-700/80">
+              <div className="text-sm font-semibold text-amber-700 dark:text-amber-300">
                 Sửa lỗi & Đề xuất cách nói hay hơn (Lưu vào Review để ôn lại)
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1820,24 +1930,24 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                   return (
                     <div
                       key={idx}
-                      className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-2 text-xs"
+                      className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2 text-xs"
                     >
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                        <span className="font-mono uppercase text-sky-300">{m.category}</span>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="font-mono uppercase text-sky-700 dark:text-sky-300 font-semibold">{m.category}</span>
                         <button
                           type="button"
                           onClick={() =>
                             playTtsAudio(m.correctionEn, { accent: voiceAccent, gender: aiVoiceGender })
                           }
-                          className="text-sky-300 hover:text-sky-200 inline-flex items-center gap-1 cursor-pointer"
+                          className="text-sky-700 dark:text-sky-300 hover:text-sky-600 dark:hover:text-sky-200 inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Volume2 className="w-3.5 h-3.5" />
                           Nghe câu chuẩn
                         </button>
                       </div>
-                      <div className="text-rose-300">Câu của bạn: "{m.userSentence}"</div>
-                      <div className="text-emerald-300 font-medium">Nên sửa thành: "{m.correctionEn}"</div>
-                      <p className="text-slate-300 leading-relaxed">{m.explanationVi}</p>
+                      <div className="text-rose-600 dark:text-rose-300">Câu của bạn: "{m.userSentence}"</div>
+                      <div className="text-emerald-700 dark:text-emerald-300 font-medium">Nên sửa thành: "{m.correctionEn}"</div>
+                      <p className="text-slate-600 dark:text-slate-300 leading-relaxed">{m.explanationVi}</p>
 
                       {onSaveMistake && (
                         <button
@@ -1855,8 +1965,8 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                           }}
                           className={`mt-1 px-3 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
                             isSaved
-                              ? 'bg-emerald-950/60 border-emerald-700 text-emerald-300'
-                              : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-300'
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-700 dark:text-emerald-300'
+                              : 'bg-white hover:bg-slate-100 border-slate-200 text-sky-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:border-slate-700 dark:text-sky-300'
                           }`}
                         >
                           {isSaved ? (
@@ -1880,11 +1990,11 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-            <div className="text-xs text-sky-300">Mục tiêu kế tiếp: {rubric.nextGoalVi}</div>
+            <div className="text-xs text-sky-700 dark:text-sky-300">Mục tiêu kế tiếp: {rubric.nextGoalVi}</div>
             <button
               type="button"
               onClick={() => openScenario(activeScenario)}
-              className="px-4 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm rounded-lg cursor-pointer"
+              className="px-4 py-2 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-sm rounded-lg cursor-pointer"
             >
               Luyện lại tình huống này
             </button>

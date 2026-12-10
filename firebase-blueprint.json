@@ -208,6 +208,45 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "itemId", "level", "categoryId", "mode", "bestScore", "attempts", "lastAnswer", "updatedAt"]
+    },
+    "VocabSrsProgress": {
+      "title": "VocabSrsProgress",
+      "description": "Spaced repetition schedule and accuracy/error tracking per vocabulary item.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "wordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "word": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "topicId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "easeFactor": { "type": "number" },
+        "intervalDays": { "type": "integer" },
+        "repetitions": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "wrongCount": { "type": "integer" },
+        "lapseCount": { "type": "integer" },
+        "streak": { "type": "integer" },
+        "lastResult": { "type": "string", "enum": ["again", "hard", "good", "easy"] },
+        "nextReviewDate": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "lastReviewedDate": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "wordId",
+        "word",
+        "topicId",
+        "easeFactor",
+        "intervalDays",
+        "repetitions",
+        "correctCount",
+        "wrongCount",
+        "lapseCount",
+        "streak",
+        "lastResult",
+        "nextReviewDate",
+        "lastReviewedDate",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -254,6 +293,10 @@
     "/users/{userId}/translationProgress/{itemId}": {
       "schema": { "$ref": "#/entities/TranslationProgress" },
       "description": "Mastery progress for bilingual translation and sentence-building drills."
+    },
+    "/users/{userId}/vocabProgress/{wordId}": {
+      "schema": { "$ref": "#/entities/VocabSrsProgress" },
+      "description": "Spaced repetition scheduling and frequently-missed word analytics per vocabulary word."
     }
   }
 }

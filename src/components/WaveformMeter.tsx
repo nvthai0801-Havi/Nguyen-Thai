@@ -16,7 +16,7 @@ export const WaveformMeter: React.FC<WaveformMeterProps> = ({ level, active }) =
           <span
             key={idx}
             className={`w-1 rounded-sm transition-transform duration-100 ${
-              active ? 'bg-sky-400' : 'bg-slate-600'
+              active ? 'bg-sky-500 dark:bg-sky-400' : 'bg-slate-300 dark:bg-slate-600'
             }`}
             style={{
               height: '24px',

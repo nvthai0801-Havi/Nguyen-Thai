@@ -14,7 +14,28 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { Bell, LogIn } from 'lucide-react';
+import {
+  ArrowRight,
+  Bell,
+  BookmarkCheck,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Headphones,
+  Home,
+  Languages,
+  LogIn,
+  Menu,
+  Moon,
+  PenLine,
+  Sparkles,
+  Sun,
+  Theater,
+  Trophy,
+  Video,
+  X,
+  Zap,
+} from 'lucide-react';
 import { DictionaryDrawer } from './components/DictionaryDrawer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HomeStudioView } from './components/HomeStudioView';
@@ -24,7 +45,9 @@ import { OnboardingPlacementModal } from './components/OnboardingPlacementModal'
 import { ProgressHistoryLeaderboardView } from './components/ProgressHistoryLeaderboardView';
 import { ReflexHubView } from './components/ReflexHubView';
 import { ScenariosView } from './components/ScenariosView';
+import { SuaSpeakLogo } from './components/SuaSpeakLogo';
 import { TranslationPracticeView } from './components/TranslationPracticeView';
+import { VocabularyStudioView } from './components/VocabularyStudioView';
 import { getCategoryImage, SHADOWING_STUDIO_IMAGE } from './data/mediaImages';
 import {
   getCuratedDailyChunk,
@@ -38,6 +61,7 @@ import { auth, db, googleProvider, handleFirestoreError, OperationType } from '.
 import {
   CefrLevel,
   DailyChunkData,
+  LanguageMode,
   LeaderboardEntryData,
   LessonProgressRecord,
   MistakeReviewRecord,
@@ -49,8 +73,24 @@ import {
   ShadowingLessonData,
   TranslationProgressRecord,
   UserProfileData,
+  VocabSrsRating,
+  VocabSrsRecord,
 } from './types';
 import { addDaysToDateKey, apiPost, getLocalDateKey } from './utils/audio';
+import { scheduleVocabSrs } from './utils/vocabSrs';
+
+const GUEST_VOCAB_SRS_STORAGE_KEY = 'suaspeak_vocab_srs_v1';
+
+function loadGuestVocabSrs(): Record<string, VocabSrsRecord> {
+  try {
+    const raw = localStorage.getItem(GUEST_VOCAB_SRS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, VocabSrsRecord>) : {};
+  } catch {
+    return {};
+  }
+}
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/);
@@ -74,6 +114,51 @@ export default function App() {
   // Onboarding / Placement Test Modal (triggered cleanly by user CTA)
   const [placementOpen, setPlacementOpen] = useState(false);
 
+  // Collapsible Sidebar & Theme (Light default matching reference + Dark Mode toggle)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [mediaSubTab, setMediaSubTab] = useState<'shadowing' | 'dictation'>('shadowing');
+  const [themeMode, setThemeMode] = useState<'light' | 'dark'>(() => {
+    try {
+      return localStorage.getItem('suaspeak_theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', themeMode === 'dark');
+    try {
+      localStorage.setItem('suaspeak_theme', themeMode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [themeMode]);
+
+  const handleToggleTheme = () => {
+    setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
+
+  // Global Bilingual / English Only Mode (persisted in localStorage)
+  const [languageMode, setLanguageMode] = useState<LanguageMode>(() => {
+    try {
+      return localStorage.getItem('suaspeak_language_mode') === 'english_only'
+        ? 'english_only'
+        : 'bilingual';
+    } catch {
+      return 'bilingual';
+    }
+  });
+
+  const handleChangeLanguageMode = (mode: LanguageMode) => {
+    setLanguageMode(mode);
+    try {
+      localStorage.setItem('suaspeak_language_mode', mode);
+    } catch {
+      // Ignore storage failures
+    }
+  };
+
   // Daily Chunk State
   const [dailyTopic, setDailyTopic] = useState(PRESET_DAILY_TOPICS[0]);
   const [dailyLevel, setDailyLevel] = useState<CefrLevel>('B1');
@@ -92,6 +177,9 @@ export default function App() {
   const [mistakeReviews, setMistakeReviews] = useState<MistakeReviewRecord[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntryData[]>([]);
   const [savedWords, setSavedWords] = useState<SavedWordRecord[]>([]);
+  const [vocabProgressMap, setVocabProgressMap] = useState<Record<string, VocabSrsRecord>>(() =>
+    loadGuestVocabSrs(),
+  );
 
   // Quick Dictionary Drawer
   const [dictOpen, setDictOpen] = useState(false);
@@ -128,6 +216,7 @@ export default function App() {
         setTranslationProgress([]);
         setMistakeReviews([]);
         setSavedWords([]);
+        setVocabProgressMap(loadGuestVocabSrs());
         setReflexTopics(PRESET_REFLEX_TOPICS);
         setShadowingLessons(PRESET_SHADOWING_LESSONS);
         return;
@@ -316,7 +405,12 @@ export default function App() {
               ...data,
               id: d.id,
               categoryTitleVi: data.categoryTitleVi || 'Bài tự tạo từ Link',
-              imageUrl: data.imageUrl || SHADOWING_STUDIO_IMAGE,
+              imageUrl:
+                data.sourceType === 'youtube' &&
+                data.embedId &&
+                (!data.imageUrl || data.imageUrl.includes('/src/assets/images/'))
+                  ? `https://i.ytimg.com/vi/${data.embedId}/hqdefault.jpg`
+                  : data.imageUrl || SHADOWING_STUDIO_IMAGE,
               _ts: d.data().createdAt?.toMillis?.() || 0,
             };
           })
@@ -411,6 +505,34 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/translationProgress`),
     );
 
+    const unsubVocabProgress = onSnapshot(
+      query(collection(db, `users/${uid}/vocabProgress`), where('uid', '==', uid), limit(1500)),
+      (snap) => {
+        const nextMap: Record<string, VocabSrsRecord> = {};
+        for (const d of snap.docs) {
+          const data = d.data();
+          nextMap[data.wordId || d.id] = {
+            wordId: data.wordId || d.id,
+            word: data.word || '',
+            topicId: data.topicId || '',
+            easeFactor: Number(data.easeFactor) || 2.5,
+            intervalDays: Number(data.intervalDays) || 0,
+            repetitions: Number(data.repetitions) || 0,
+            correctCount: Number(data.correctCount) || 0,
+            wrongCount: Number(data.wrongCount) || 0,
+            lapseCount: Number(data.lapseCount) || 0,
+            streak: Number(data.streak) || 0,
+            lastResult: (data.lastResult as VocabSrsRating) || 'good',
+            nextReviewDate: data.nextReviewDate || todayKey,
+            lastReviewedDate: data.lastReviewedDate || todayKey,
+            updatedAtMs: data.updatedAt?.toMillis?.() || Date.now(),
+          };
+        }
+        setVocabProgressMap(nextMap);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/vocabProgress`),
+    );
+
     return () => {
       unsubProfile();
       unsubCustomScenarios();
@@ -421,6 +543,7 @@ export default function App() {
       unsubMistakes();
       unsubLessonProgress();
       unsubTranslationProgress();
+      unsubVocabProgress();
     };
   }, [authReady, user]);
 
@@ -864,6 +987,78 @@ export default function App() {
     }
   };
 
+  const handleRecordVocabSrsReview = async (
+    meta: { wordId: string; word: string; topicId: string },
+    rating: VocabSrsRating,
+    awardXp = true,
+  ) => {
+    const docId = makeDocKey(meta.wordId);
+    const prevRecord = vocabProgressMap[meta.wordId] || vocabProgressMap[docId];
+    const nextRecord = scheduleVocabSrs(prevRecord, { ...meta, wordId: docId }, rating, todayKey);
+    const storedRecord: VocabSrsRecord = { ...nextRecord, wordId: meta.wordId };
+
+    setVocabProgressMap((prev) => {
+      const updated = { ...prev, [meta.wordId]: storedRecord };
+      if (!user) {
+        try {
+          localStorage.setItem(GUEST_VOCAB_SRS_STORAGE_KEY, JSON.stringify(updated));
+        } catch {
+          // ignore localStorage quota
+        }
+      }
+      return updated;
+    });
+
+    if (!user) return;
+    const ref = doc(db, `users/${user.uid}/vocabProgress`, docId);
+    try {
+      const snap = await getDoc(ref);
+      const safeDateNext = nextRecord.nextReviewDate.slice(0, 10).padEnd(10, '0');
+      const safeDateLast = nextRecord.lastReviewedDate.slice(0, 10).padEnd(10, '0');
+
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          uid: user.uid,
+          wordId: docId,
+          word: nextRecord.word.slice(0, 120) || 'word',
+          topicId: nextRecord.topicId.slice(0, 128) || 'general',
+          easeFactor: Math.max(1.3, Math.min(3.5, nextRecord.easeFactor)),
+          intervalDays: Math.max(0, Math.min(36500, Math.round(nextRecord.intervalDays))),
+          repetitions: Math.max(0, Math.min(10000, Math.round(nextRecord.repetitions))),
+          correctCount: Math.max(0, Math.min(100000, Math.round(nextRecord.correctCount))),
+          wrongCount: Math.max(0, Math.min(100000, Math.round(nextRecord.wrongCount))),
+          lapseCount: Math.max(0, Math.min(100000, Math.round(nextRecord.lapseCount))),
+          streak: Math.max(0, Math.min(100000, Math.round(nextRecord.streak))),
+          lastResult: nextRecord.lastResult,
+          nextReviewDate: safeDateNext,
+          lastReviewedDate: safeDateLast,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(ref, {
+          topicId: nextRecord.topicId.slice(0, 128) || 'general',
+          easeFactor: Math.max(1.3, Math.min(3.5, nextRecord.easeFactor)),
+          intervalDays: Math.max(0, Math.min(36500, Math.round(nextRecord.intervalDays))),
+          repetitions: Math.max(0, Math.min(10000, Math.round(nextRecord.repetitions))),
+          correctCount: Math.max(0, Math.min(100000, Math.round(nextRecord.correctCount))),
+          wrongCount: Math.max(0, Math.min(100000, Math.round(nextRecord.wrongCount))),
+          lapseCount: Math.max(0, Math.min(100000, Math.round(nextRecord.lapseCount))),
+          streak: Math.max(0, Math.min(100000, Math.round(nextRecord.streak))),
+          lastResult: nextRecord.lastResult,
+          nextReviewDate: safeDateNext,
+          lastReviewedDate: safeDateLast,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (awardXp && (rating === 'good' || rating === 'easy')) {
+        await awardXpAndStreak(5);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/vocabProgress/${docId}`);
+    }
+  };
+
   const handleCreateReflexTopic = async (topic: ReflexTopicData) => {
     setReflexTopics((prev) => [topic, ...prev.filter((t) => t.id !== topic.id)]);
     if (!user) return;
@@ -948,37 +1143,68 @@ export default function App() {
   const handleSaveShadowingLesson = async (lesson: ShadowingLessonData) => {
     setShadowingLessons((prev) => [lesson, ...prev.filter((l) => l.id !== lesson.id)]);
     if (!user) return;
+    const docId = makeDocKey(lesson.id);
+    const ref = doc(db, `users/${user.uid}/shadowingLessons`, docId);
+    const safeLines = (lesson.lines || []).slice(0, 2000).map((line) => ({
+      startSec: Number(line.startSec) || 0,
+      endSec: Number(line.endSec) || 0,
+      en: (line.en || '').slice(0, 320),
+      vi: (line.vi || '').slice(0, 420),
+      ipa: (line.ipa || '').slice(0, 320),
+    }));
+    const safeTitle = (lesson.title || 'Shadowing Lesson').slice(0, 155);
     try {
-      await setDoc(doc(db, `users/${user.uid}/shadowingLessons`, makeDocKey(lesson.id)), {
-        uid: user.uid,
-        title: (lesson.title || 'Shadowing Lesson').slice(0, 155),
-        sourceType: lesson.sourceType,
-        sourceUrl: (lesson.sourceUrl || '').slice(0, 490),
-        embedId: (lesson.embedId || '').slice(0, 195),
-        level: lesson.level,
-        lines: (lesson.lines || []).slice(0, 40),
-        createdAt: serverTimestamp(),
-      });
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          uid: user.uid,
+          title: safeTitle,
+          sourceType: lesson.sourceType,
+          sourceUrl: (lesson.sourceUrl || '').slice(0, 490),
+          embedId: (lesson.embedId || '').slice(0, 195),
+          level: lesson.level,
+          lines: safeLines,
+          createdAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(ref, {
+          title: safeTitle,
+          lines: safeLines,
+        });
+      }
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/shadowingLessons`);
+      handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/shadowingLessons/${docId}`);
     }
   };
 
   const handleSaveWord = async (entry: Omit<SavedWordRecord, 'id'>) => {
-    const docId = makeDocKey(entry.word.toLowerCase());
+    const cleanWord = (entry.word || '').trim().slice(0, 120);
+    if (!cleanWord) return;
+    const docId = makeDocKey(cleanWord.toLowerCase());
+    const normalizedEntry: Omit<SavedWordRecord, 'id'> = {
+      word: cleanWord,
+      ipa: (entry.ipa || '').slice(0, 160),
+      partOfSpeech: (entry.partOfSpeech || 'phrase').slice(0, 60),
+      meaningVi: (entry.meaningVi || cleanWord).trim().slice(0, 500) || cleanWord,
+      exampleEn: (entry.exampleEn || '').slice(0, 500),
+      exampleVi: (entry.exampleVi || '').slice(0, 500),
+    };
     if (!user) {
-      setSavedWords((prev) => [{ ...entry, id: docId }, ...prev.filter((w) => w.id !== docId)]);
+      setSavedWords((prev) => [{ ...normalizedEntry, id: docId }, ...prev.filter((w) => w.id !== docId)]);
+      return;
+    }
+    if (savedWords.some((w) => w.id === docId)) {
       return;
     }
     try {
       await setDoc(doc(db, `users/${user.uid}/savedWords`, docId), {
         uid: user.uid,
-        word: entry.word,
-        ipa: entry.ipa,
-        partOfSpeech: entry.partOfSpeech,
-        meaningVi: entry.meaningVi,
-        exampleEn: entry.exampleEn,
-        exampleVi: entry.exampleVi,
+        word: normalizedEntry.word,
+        ipa: normalizedEntry.ipa,
+        partOfSpeech: normalizedEntry.partOfSpeech,
+        meaningVi: normalizedEntry.meaningVi,
+        exampleEn: normalizedEntry.exampleEn,
+        exampleVi: normalizedEntry.exampleVi,
         createdAt: serverTimestamp(),
       });
     } catch (err) {
@@ -1011,6 +1237,61 @@ export default function App() {
     }
   };
 
+  const handleUpdateUserProfile = async (updates: {
+    displayName: string;
+    learningGoal: string;
+    dailyGoalMinutes: number;
+    estimatedLevel: CefrLevel;
+  }) => {
+    const cleanName = (updates.displayName || 'Người học SuaSpeak').trim().slice(0, 80) || 'Người học SuaSpeak';
+    const cleanGoal = (updates.learningGoal || '').trim().slice(0, 120);
+    const cleanMinutes = Math.max(5, Math.min(240, Math.round(Number(updates.dailyGoalMinutes) || 15)));
+    const cleanLevel = updates.estimatedLevel;
+
+    setDailyLevel(cleanLevel);
+    setUserProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            displayName: cleanName,
+            learningGoal: cleanGoal,
+            dailyGoalMinutes: cleanMinutes,
+            estimatedLevel: cleanLevel,
+          }
+        : {
+            uid: user?.uid || 'guest',
+            displayName: cleanName,
+            xp: 0,
+            streak: 0,
+            lastPracticeDate: '',
+            dailyGoalMinutes: cleanMinutes,
+            reminderEnabled: false,
+            reminderTime: '20:00',
+            learningGoal: cleanGoal,
+            estimatedLevel: cleanLevel,
+            onboardingCompleted: false,
+          },
+    );
+
+    if (!user) return;
+    try {
+      await updateDoc(doc(db, 'users', user.uid), {
+        displayName: cleanName,
+        learningGoal: cleanGoal,
+        estimatedLevel: cleanLevel,
+        dailyGoalMinutes: cleanMinutes,
+        updatedAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'leaderboard', user.uid), {
+        displayName: cleanName,
+        avatarInitials: getInitials(cleanName),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+    }
+  };
+
   const handleTestNotification = async () => {
     const msg =
       dueReviewCount > 0
@@ -1035,255 +1316,628 @@ export default function App() {
 
   const isMediaOrReflex = activeTab === 'media' || activeTab === 'reflex';
 
+  const navigateTo = (tab: NavTab, mediaMode?: 'shadowing' | 'dictation') => {
+    if (tab === 'media' && mediaMode) {
+      setMediaSubTab(mediaMode);
+    }
+    setActiveTab(tab);
+    setMobileSidebarOpen(false);
+  };
+
+  const primaryLearningNav: Array<{
+    id: string;
+    label: string;
+    icon: React.ReactNode;
+    active: boolean;
+    badge?: string;
+    onClick: () => void;
+  }> = [
+    {
+      id: 'learning',
+      label: 'Bài học 8 chủ đề',
+      icon: <BookOpen className="w-4 h-4 shrink-0" />,
+      active: activeTab === 'learning',
+      onClick: () => navigateTo('learning'),
+    },
+    {
+      id: 'vocab',
+      label: 'Học từ vựng',
+      icon: <BookmarkCheck className="w-4 h-4 shrink-0" />,
+      active: activeTab === 'vocab',
+      onClick: () => navigateTo('vocab'),
+    },
+    {
+      id: 'dictation',
+      label: 'Dictation',
+      icon: <Headphones className="w-4 h-4 shrink-0" />,
+      active: activeTab === 'media' && mediaSubTab === 'dictation',
+      onClick: () => navigateTo('media', 'dictation'),
+    },
+    {
+      id: 'translation',
+      label: 'Dịch & Đặt câu',
+      icon: <PenLine className="w-4 h-4 shrink-0" />,
+      active: activeTab === 'translation',
+      onClick: () => navigateTo('translation'),
+    },
+    {
+      id: 'scenarios',
+      label: 'AI Roleplay',
+      icon: <Theater className="w-4 h-4 shrink-0" />,
+      active: activeTab === 'scenarios',
+      badge: 'AI',
+      onClick: () => navigateTo('scenarios'),
+    },
+    {
+      id: 'shadowing',
+      label: 'Shadowing Video',
+      icon: <Video className="w-4 h-4 shrink-0" />,
+      active: activeTab === 'media' && mediaSubTab === 'shadowing',
+      onClick: () => navigateTo('media', 'shadowing'),
+    },
+    {
+      id: 'reflex',
+      label: 'Phản xạ 3 buổi',
+      icon: <Zap className="w-4 h-4 shrink-0" />,
+      active: activeTab === 'reflex',
+      badge: dueReviewCount > 0 ? `${dueReviewCount}` : undefined,
+      onClick: () => navigateTo('reflex'),
+    },
+  ];
+
+  const activeSectionLabel =
+    activeTab === 'home'
+      ? 'Trang chủ'
+      : activeTab === 'learning'
+        ? 'Bài học 8 chủ đề'
+        : activeTab === 'vocab'
+          ? 'Học từ vựng · TOEIC 600 & Thực tế'
+          : activeTab === 'scenarios'
+            ? 'AI Roleplay'
+            : activeTab === 'translation'
+              ? 'Dịch & Đặt câu'
+              : activeTab === 'media'
+                ? mediaSubTab === 'dictation'
+                  ? 'Dictation (Chép chính tả)'
+                  : 'Shadowing Video'
+                : activeTab === 'reflex'
+                  ? 'Phản xạ 3 buổi'
+                  : 'Xếp hạng & Ôn tập';
+
   return (
     <ErrorBoundary>
-      <div className="min-h-screen bg-[#0B1120] text-[#F1F5F9] flex flex-col">
-        {/* Strict 3-Zone Top Navigation Bar */}
-        <header className="sticky top-0 z-30 bg-[#0B1120]/90 backdrop-blur-md border-b border-slate-800">
-          <div className="max-w-[1360px] mx-auto px-4 md:px-8 h-16 flex items-center justify-between gap-8">
-            <button
-              type="button"
-              onClick={() => setActiveTab('home')}
-              className="text-lg font-bold tracking-tight text-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              SuaSpeak
-            </button>
+      <div className="min-h-screen bg-[#F4F7FB] dark:bg-[#0B1120] text-slate-900 dark:text-[#F1F5F9] flex transition-colors duration-200">
+        {/* Mobile Sidebar Backdrop */}
+        {mobileSidebarOpen && (
+          <div
+            className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs lg:hidden"
+            onClick={() => setMobileSidebarOpen(false)}
+          />
+        )}
 
-            <nav className="hidden md:flex items-center gap-5 text-sm font-medium text-slate-400">
-              {[
-                { id: 'home', label: 'Hôm nay', active: activeTab === 'home' },
-                { id: 'learning', label: 'Bài học 8 chủ đề', active: activeTab === 'learning' },
-                { id: 'scenarios', label: 'AI Roleplay', active: activeTab === 'scenarios' },
-                { id: 'translation', label: 'Dịch & Đặt câu', active: activeTab === 'translation' },
-                { id: 'media', label: 'Shadowing & Phản xạ', active: isMediaOrReflex },
-                { id: 'community', label: 'Xếp hạng & Ôn tập', active: activeTab === 'community' },
-              ].map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id as NavTab)}
-                  className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
-                    item.active ? 'text-slate-50 border-sky-400' : 'border-transparent hover:text-slate-200'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </nav>
-
-            <div className="shrink-0">
+        {/* Left Collapsible Navigation Sidebar */}
+        <aside
+          className={`fixed lg:sticky top-0 left-0 z-50 lg:z-30 h-screen shrink-0 bg-[#EAF0F7] dark:bg-[#0F172A] border-r border-slate-200/90 dark:border-slate-800 flex flex-col justify-between transition-all duration-200 ${
+            sidebarCollapsed ? 'lg:w-[78px]' : 'lg:w-[252px]'
+          } w-[264px] ${
+            mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+          }`}
+        >
+          <div className="flex flex-col flex-1 overflow-y-auto px-3 py-4 gap-5">
+            {/* Sidebar Top Brand + Collapse Control */}
+            <div className="flex items-center justify-between gap-2 px-1">
               <button
                 type="button"
-                onClick={() => {
+                onClick={() => navigateTo('home')}
+                className="inline-flex items-center gap-2.5 text-left cursor-pointer min-w-0"
+              >
+                <SuaSpeakLogo size={34} showWordmark={!sidebarCollapsed} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed((v) => !v)}
+                aria-label={sidebarCollapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
+                className="hidden lg:inline-flex items-center justify-center w-7 h-7 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white shadow-xs cursor-pointer shrink-0"
+              >
+                {sidebarCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMobileSidebarOpen(false)}
+                aria-label="Đóng menu"
+                className="lg:hidden p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Primary Home Action */}
+            <button
+              type="button"
+              onClick={() => navigateTo('home')}
+              title="Trang chủ"
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                activeTab === 'home'
+                  ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 shadow-sm'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800/70'
+              } ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
+            >
+              <Home className="w-4 h-4 shrink-0" />
+              {!sidebarCollapsed && <span>Trang chủ</span>}
+            </button>
+
+            {/* Section 1: Core Learning */}
+            <div className="space-y-1.5">
+              {!sidebarCollapsed && (
+                <div className="px-1.5 pb-1">
+                  <span className="inline-block px-2 py-0.5 rounded-md bg-[#FDE047] dark:bg-amber-400/20 text-[#1E293B] dark:text-amber-300 border border-[#1E293B]/70 dark:border-amber-500/40 text-[10px] font-bold tracking-wider uppercase">
+                    Học miễn phí · AI
+                  </span>
+                </div>
+              )}
+
+              <div className="space-y-0.5">
+                {primaryLearningNav.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={item.onClick}
+                    title={item.label}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      item.active
+                        ? 'bg-white dark:bg-slate-800 text-[#243658] dark:text-sky-300 font-semibold shadow-xs border border-slate-200/80 dark:border-slate-700'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800/60'
+                    } ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
+                  >
+                    <span className="inline-flex items-center gap-2.5 min-w-0">
+                      <span className={item.active ? 'text-[#243658] dark:text-sky-400' : 'text-slate-500 dark:text-slate-400'}>
+                        {item.icon}
+                      </span>
+                      {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                    </span>
+
+                    {!sidebarCollapsed && item.badge && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-orange-500 text-white text-[10px] font-bold leading-none">
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Section 2: Progress & Community */}
+            <div className="space-y-1.5">
+              {!sidebarCollapsed && (
+                <div className="px-1.5 pb-1">
+                  <span className="inline-block px-2 py-0.5 rounded-md bg-[#FDE047] dark:bg-amber-400/20 text-[#1E293B] dark:text-amber-300 border border-[#1E293B]/70 dark:border-amber-500/40 text-[10px] font-bold tracking-wider uppercase">
+                    Tiến độ & Ôn tập
+                  </span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => navigateTo('community')}
+                title="Xếp hạng & Ôn lỗi sai"
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  activeTab === 'community'
+                    ? 'bg-white dark:bg-slate-800 text-[#243658] dark:text-sky-300 font-semibold shadow-xs border border-slate-200/80 dark:border-slate-700'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800/60'
+                } ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <Trophy
+                    className={`w-4 h-4 shrink-0 ${
+                      activeTab === 'community' ? 'text-[#243658] dark:text-sky-400' : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  />
+                  {!sidebarCollapsed && <span className="truncate">Xếp hạng & Ôn tập</span>}
+                </span>
+                {!sidebarCollapsed && pendingMistakesCount > 0 && (
+                  <span className="text-[11px] font-mono tabular-nums text-amber-700 dark:text-amber-300 font-semibold">
+                    {pendingMistakesCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Bottom Sidebar Onboarding Box (matches reference layout) */}
+          <div className="p-3 border-t border-slate-200/80 dark:border-slate-800">
+            {sidebarCollapsed ? (
+              <button
+                type="button"
+                onClick={() => setPlacementOpen(true)}
+                title="Làm Placement Test"
+                className="w-full py-2.5 rounded-xl bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 flex items-center justify-center cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4" />
+              </button>
+            ) : (
+              <div className="bg-white dark:bg-slate-900 border-2 border-[#243658] dark:border-sky-500/70 rounded-xl p-3.5 space-y-2.5">
+                <div className="text-xs font-bold text-[#243658] dark:text-slate-100 leading-snug">
+                  Chưa biết bắt đầu từ đâu?
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlacementOpen(true);
+                    setMobileSidebarOpen(false);
+                  }}
+                  className="w-full px-3 py-2 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <span>Làm Placement Test</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        </aside>
+
+        {/* Right Main Content Column */}
+        <div className="flex-1 min-w-0 flex flex-col">
+          {/* Compact Top Utility Header */}
+          <header className="sticky top-0 z-30 bg-[#F4F7FB]/90 dark:bg-[#0B1120]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800">
+            <div className="max-w-[1320px] mx-auto px-4 md:px-8 h-14 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileSidebarOpen(true)}
+                  aria-label="Mở menu điều hướng"
+                  className="lg:hidden p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  <Menu className="w-4 h-4" />
+                </button>
+                <span className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">
+                  {activeSectionLabel}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {/* Light / Dark Mode Switcher */}
+                <div
+                  role="group"
+                  aria-label="Chế độ giao diện Sáng hoặc Tối"
+                  className="inline-flex items-center gap-0.5 p-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setThemeMode('light')}
+                    title="Chế độ Sáng"
+                    className={`px-2 py-1 rounded-md inline-flex items-center gap-1 font-medium transition-colors cursor-pointer ${
+                      themeMode === 'light'
+                        ? 'bg-[#243658] text-white font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <Sun className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Sáng</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setThemeMode('dark')}
+                    title="Chế độ Tối (Dark Mode)"
+                    className={`px-2 py-1 rounded-md inline-flex items-center gap-1 font-medium transition-colors cursor-pointer ${
+                      themeMode === 'dark'
+                        ? 'bg-sky-500 text-slate-950 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <Moon className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Tối</span>
+                  </button>
+                </div>
+
+                {/* Song ngữ / English Only Switcher */}
+                <div
+                  role="group"
+                  aria-label="Chế độ ngôn ngữ học"
+                  title="Chuyển nhanh giữa Song ngữ (Anh - Việt) và English Only"
+                  className="inline-flex items-center gap-0.5 p-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs"
+                >
+                  <Languages className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 ml-1.5 mr-0.5 hidden md:block shrink-0" />
+                  <button
+                    type="button"
+                    onClick={() => handleChangeLanguageMode('bilingual')}
+                    className={`px-2 py-1 rounded-md font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      languageMode === 'bilingual'
+                        ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Song ngữ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleChangeLanguageMode('english_only')}
+                    className={`px-2 py-1 rounded-md font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      languageMode === 'english_only'
+                        ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    English
+                  </button>
+                </div>
+
+                {user ? (
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('home')}
+                    title={user.email || userProfile?.displayName || 'Thông tin người dùng'}
+                    className="hidden sm:inline-flex items-center gap-2 px-2.5 py-1.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                  >
+                    {user.photoURL ? (
+                      <img
+                        src={user.photoURL}
+                        alt={userProfile?.displayName || user.displayName || 'Avatar'}
+                        referrerPolicy="no-referrer"
+                        className="w-5 h-5 rounded-md object-cover"
+                      />
+                    ) : (
+                      <span className="w-5 h-5 rounded-md bg-sky-100 dark:bg-sky-500/20 text-sky-700 dark:text-sky-300 font-semibold flex items-center justify-center text-[10px]">
+                        {getInitials(userProfile?.displayName || user.displayName || 'SS')}
+                      </span>
+                    )}
+                    <span className="max-w-[100px] truncate font-medium">
+                      {userProfile?.displayName || user.displayName || 'Tài khoản'}
+                    </span>
+                  </button>
+                ) : (
+                  authReady && (
+                    <button
+                      type="button"
+                      onClick={handleGoogleSignIn}
+                      className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <LogIn className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                      Đăng nhập
+                    </button>
+                  )
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDictQuery('');
+                    setDictContext('');
+                    setDictOpen(true);
+                  }}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-400 dark:hover:bg-sky-300 dark:text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Từ điển nhanh
+                </button>
+              </div>
+            </div>
+          </header>
+
+          {/* Main Workspace Container */}
+          <main className="flex-1 w-full max-w-[1320px] mx-auto px-4 md:px-8 py-6 md:py-8 space-y-6">
+            {/* Cloud Sync / Daily Reminder Strip */}
+            {(!user || reminderBanner || authError) && (
+              <div className="space-y-3">
+                {!user && authReady && (
+                  <div className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+                    <div className="text-xs text-slate-600 dark:text-slate-300">
+                      Đăng nhập Google để lưu lộ trình Learning Path, lịch sử hội thoại, lỗi sai Review và tham gia bảng xếp hạng trực tuyến.
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleGoogleSignIn}
+                      className="px-3.5 py-2 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-xs rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      Đăng nhập Google
+                    </button>
+                  </div>
+                )}
+
+                {authError && (
+                  <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-xl px-4 py-2.5 text-xs text-rose-700 dark:text-rose-300">
+                    {authError}
+                  </div>
+                )}
+
+                {reminderBanner && (
+                  <div className="bg-amber-50 dark:bg-[#1E293B] border border-amber-300 dark:border-amber-500/50 rounded-xl px-4 py-3 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 text-xs text-amber-800 dark:text-amber-200">
+                      <Bell className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0" />
+                      <span>{reminderBanner}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setReminderBanner(null)}
+                      className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                    >
+                      Đóng
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Shadowing & Reflex Sub-switcher */}
+            {isMediaOrReflex && (
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-lg w-fit shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => navigateTo('media', 'shadowing')}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    activeTab === 'media'
+                      ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Shadowing & Dictation (80+ bài & Link)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('reflex')}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    activeTab === 'reflex'
+                      ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Phản xạ Nghe · Hỏi đáp · Đặt câu (80 bài · {dueReviewCount} đến hạn)
+                </button>
+              </div>
+            )}
+
+            {activeTab === 'home' && (
+              <HomeStudioView
+                userProfile={userProfile}
+                authUser={
+                  user
+                    ? {
+                        uid: user.uid,
+                        email: user.email,
+                        displayName: user.displayName,
+                        photoURL: user.photoURL,
+                      }
+                    : null
+                }
+                dailyChunk={dailyChunk}
+                loadingChunk={loadingChunk}
+                dailyChunkError={dailyChunkError}
+                dueReviewCount={dueReviewCount}
+                lessonProgressCount={lessonProgress.length}
+                savedWordsCount={savedWords.length}
+                pendingMistakesCount={pendingMistakesCount}
+                selectedTopic={dailyTopic}
+                selectedLevel={dailyLevel}
+                languageMode={languageMode}
+                themeMode={themeMode}
+                onToggleTheme={handleToggleTheme}
+                onChangeLanguageMode={handleChangeLanguageMode}
+                onChangeTopic={(t) => setDailyTopic(t)}
+                onChangeLevel={(l) => setDailyLevel(l)}
+                onRegenerateChunk={() => loadDailyChunk(dailyTopic, dailyLevel, true)}
+                onRetryDailyChunk={() => loadDailyChunk(dailyTopic, dailyLevel, true)}
+                onMarkMemorized={handleMarkDailyMemorized}
+                onNavigate={(tab) => navigateTo(tab)}
+                onNavigateMedia={(mode) => navigateTo('media', mode)}
+                onOpenDictionary={(word) => openDictionaryForWord(word || '', '')}
+                onOpenPlacementTest={() => setPlacementOpen(true)}
+                onSignIn={handleGoogleSignIn}
+                onSignOut={handleSignOut}
+                onUpdateProfile={handleUpdateUserProfile}
+                onLookupWord={openDictionaryForWord}
+                onSaveChunkPhrase={(phrase, meaningVi, exampleEn, exampleVi) =>
+                  handleSaveWord({
+                    word: phrase,
+                    ipa: '',
+                    partOfSpeech: 'chunk',
+                    meaningVi,
+                    exampleEn,
+                    exampleVi,
+                  })
+                }
+              />
+            )}
+
+            {activeTab === 'learning' && (
+              <LearningJourneyView
+                recommendedLevel={userProfile?.estimatedLevel || dailyLevel}
+                preferredCategories={userProfile?.preferredCategories || []}
+                lessonProgress={lessonProgress}
+                languageMode={languageMode}
+                onChangeLanguageMode={handleChangeLanguageMode}
+                onSaveWord={handleSaveWord}
+                onSaveMistake={handleSaveMistake}
+                onSaveLessonProgress={handleSaveLessonProgress}
+                onSaveRoleplaySession={handleSaveCompletedSession}
+                onLookupWord={openDictionaryForWord}
+              />
+            )}
+
+            {activeTab === 'vocab' && (
+              <VocabularyStudioView
+                savedWords={savedWords}
+                vocabSrsMap={vocabProgressMap}
+                recommendedLevel={userProfile?.estimatedLevel || dailyLevel}
+                languageMode={languageMode}
+                onSaveWord={handleSaveWord}
+                onRecordVocabSrs={handleRecordVocabSrsReview}
+                onLookupWord={openDictionaryForWord}
+                onOpenDictionaryDrawer={() => {
                   setDictQuery('');
                   setDictContext('');
                   setDictOpen(true);
                 }}
-                className="px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Từ điển nhanh
-              </button>
-            </div>
-          </div>
+              />
+            )}
 
-          {/* Mobile Compact Nav */}
-          <div className="md:hidden flex items-center gap-4 px-4 py-2 border-t border-slate-800/80 overflow-x-auto text-xs font-medium text-slate-400">
-            {[
-              { id: 'home', label: 'Hôm nay' },
-              { id: 'learning', label: 'Bài học' },
-              { id: 'scenarios', label: 'Roleplay' },
-              { id: 'translation', label: 'Dịch & Câu' },
-              { id: 'media', label: 'Shadowing' },
-              { id: 'reflex', label: 'Phản xạ' },
-              { id: 'community', label: 'Xếp hạng' },
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id as NavTab)}
-                className={`whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === item.id ? 'text-sky-300 font-semibold' : ''
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        </header>
+            {activeTab === 'scenarios' && (
+              <ScenariosView
+                scenarios={allScenarios}
+                initialScenarioId={selectedScenarioId}
+                languageMode={languageMode}
+                onChangeLanguageMode={handleChangeLanguageMode}
+                onCreateCustomScenario={handleCreateCustomScenario}
+                onSaveCompletedSession={handleSaveCompletedSession}
+                onSaveMistake={handleSaveMistake}
+                onLookupWord={openDictionaryForWord}
+              />
+            )}
 
-        {/* Main Workspace Container */}
-        <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 md:px-8 py-6 md:py-8 space-y-6">
-          {/* Cloud Sync / Daily Reminder Strip */}
-          {(!user || reminderBanner || authError) && (
-            <div className="space-y-3">
-              {!user && authReady && (
-                <div className="bg-[#1E293B] border border-slate-700/80 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="text-xs text-slate-300">
-                    Đăng nhập Google để lưu lộ trình Learning Path, lịch sử hội thoại, lỗi sai Review và tham gia bảng xếp hạng trực tuyến.
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleGoogleSignIn}
-                    className="px-3.5 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <LogIn className="w-3.5 h-3.5" />
-                    Đăng nhập Google
-                  </button>
-                </div>
-              )}
+            {activeTab === 'translation' && (
+              <TranslationPracticeView
+                progressRecords={translationProgress}
+                recommendedLevel={userProfile?.estimatedLevel || dailyLevel}
+                onSaveProgress={handleSaveTranslationProgress}
+                onSaveMistake={handleSaveMistake}
+                onSaveWord={handleSaveWord}
+                onLookupWord={openDictionaryForWord}
+              />
+            )}
 
-              {authError && (
-                <div className="bg-rose-950/40 border border-rose-800/60 rounded-xl px-4 py-2.5 text-xs text-rose-300">
-                  {authError}
-                </div>
-              )}
+            {activeTab === 'media' && (
+              <MediaShadowingView
+                lessons={shadowingLessons}
+                initialPracticeTab={mediaSubTab}
+                languageMode={languageMode}
+                onChangeLanguageMode={handleChangeLanguageMode}
+                onSaveLesson={handleSaveShadowingLesson}
+                onLookupWord={openDictionaryForWord}
+              />
+            )}
 
-              {reminderBanner && (
-                <div className="bg-[#1E293B] border border-amber-500/50 rounded-xl px-4 py-3 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 text-xs text-amber-200">
-                    <Bell className="w-4 h-4 text-amber-300 shrink-0" />
-                    <span>{reminderBanner}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setReminderBanner(null)}
-                    className="text-xs text-slate-400 hover:text-white cursor-pointer"
-                  >
-                    Đóng
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+            {activeTab === 'reflex' && (
+              <ReflexHubView
+                topics={reflexTopics}
+                languageMode={languageMode}
+                onChangeLanguageMode={handleChangeLanguageMode}
+                onCreateAiTopic={handleCreateReflexTopic}
+                onCompleteTopicSession={handleCompleteReflexSession}
+              />
+            )}
 
-          {/* Shadowing & Reflex Sub-switcher */}
-          {isMediaOrReflex && (
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#1E293B] border border-slate-800 rounded-lg w-fit">
-              <button
-                type="button"
-                onClick={() => setActiveTab('media')}
-                className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  activeTab === 'media' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Shadowing & Dictation (80+ bài & Link)
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('reflex')}
-                className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  activeTab === 'reflex' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Phản xạ Nghe · Hỏi đáp · Đặt câu (80 bài · {dueReviewCount} đến hạn)
-              </button>
-            </div>
-          )}
-
-          {activeTab === 'home' && (
-            <HomeStudioView
-              userProfile={userProfile}
-              dailyChunk={dailyChunk}
-              loadingChunk={loadingChunk}
-              dailyChunkError={dailyChunkError}
-              dueReviewCount={dueReviewCount}
-              lessonProgressCount={lessonProgress.length}
-              pendingMistakesCount={pendingMistakesCount}
-              selectedTopic={dailyTopic}
-              selectedLevel={dailyLevel}
-              onChangeTopic={(t) => setDailyTopic(t)}
-              onChangeLevel={(l) => setDailyLevel(l)}
-              onRegenerateChunk={() => loadDailyChunk(dailyTopic, dailyLevel, true)}
-              onRetryDailyChunk={() => loadDailyChunk(dailyTopic, dailyLevel, true)}
-              onMarkMemorized={handleMarkDailyMemorized}
-              onNavigate={(tab) => setActiveTab(tab)}
-              onOpenPlacementTest={() => setPlacementOpen(true)}
-              onLookupWord={openDictionaryForWord}
-              onSaveChunkPhrase={(phrase, meaningVi, exampleEn, exampleVi) =>
-                handleSaveWord({
-                  word: phrase,
-                  ipa: '',
-                  partOfSpeech: 'chunk',
-                  meaningVi,
-                  exampleEn,
-                  exampleVi,
-                })
-              }
-            />
-          )}
-
-          {activeTab === 'learning' && (
-            <LearningJourneyView
-              recommendedLevel={userProfile?.estimatedLevel || dailyLevel}
-              preferredCategories={userProfile?.preferredCategories || []}
-              lessonProgress={lessonProgress}
-              onSaveWord={handleSaveWord}
-              onSaveMistake={handleSaveMistake}
-              onSaveLessonProgress={handleSaveLessonProgress}
-              onSaveRoleplaySession={handleSaveCompletedSession}
-              onLookupWord={openDictionaryForWord}
-            />
-          )}
-
-          {activeTab === 'scenarios' && (
-            <ScenariosView
-              scenarios={allScenarios}
-              initialScenarioId={selectedScenarioId}
-              onCreateCustomScenario={handleCreateCustomScenario}
-              onSaveCompletedSession={handleSaveCompletedSession}
-              onSaveMistake={handleSaveMistake}
-              onLookupWord={openDictionaryForWord}
-            />
-          )}
-
-          {activeTab === 'translation' && (
-            <TranslationPracticeView
-              progressRecords={translationProgress}
-              recommendedLevel={userProfile?.estimatedLevel || dailyLevel}
-              onSaveProgress={handleSaveTranslationProgress}
-              onSaveMistake={handleSaveMistake}
-              onSaveWord={handleSaveWord}
-              onLookupWord={openDictionaryForWord}
-            />
-          )}
-
-          {activeTab === 'media' && (
-            <MediaShadowingView
-              lessons={shadowingLessons}
-              onSaveLesson={handleSaveShadowingLesson}
-              onLookupWord={openDictionaryForWord}
-            />
-          )}
-
-          {activeTab === 'reflex' && (
-            <ReflexHubView
-              topics={reflexTopics}
-              onCreateAiTopic={handleCreateReflexTopic}
-              onCompleteTopicSession={handleCompleteReflexSession}
-            />
-          )}
-
-          {activeTab === 'community' && (
-            <ProgressHistoryLeaderboardView
-              isAuthenticated={!!user}
-              userProfile={userProfile}
-              leaderboard={leaderboard}
-              sessions={sessions}
-              mistakes={mistakeReviews}
-              dueReviewCount={dueReviewCount}
-              onSignIn={handleGoogleSignIn}
-              onSignOut={handleSignOut}
-              onUpdateReminder={handleUpdateReminder}
-              onTestNotification={handleTestNotification}
-              onToggleMistakeReviewed={handleToggleMistakeReviewed}
-              onDeleteMistake={handleDeleteMistake}
-              onRetryScenario={(id) => {
-                setSelectedScenarioId(id);
-                setActiveTab('scenarios');
-              }}
-            />
-          )}
-        </main>
+            {activeTab === 'community' && (
+              <ProgressHistoryLeaderboardView
+                isAuthenticated={!!user}
+                userProfile={userProfile}
+                leaderboard={leaderboard}
+                sessions={sessions}
+                mistakes={mistakeReviews}
+                dueReviewCount={dueReviewCount}
+                onSignIn={handleGoogleSignIn}
+                onSignOut={handleSignOut}
+                onUpdateReminder={handleUpdateReminder}
+                onTestNotification={handleTestNotification}
+                onToggleMistakeReviewed={handleToggleMistakeReviewed}
+                onDeleteMistake={handleDeleteMistake}
+                onRetryScenario={(id) => {
+                  setSelectedScenarioId(id);
+                  navigateTo('scenarios');
+                }}
+              />
+            )}
+          </main>
+        </div>
 
         <OnboardingPlacementModal
           open={placementOpen}

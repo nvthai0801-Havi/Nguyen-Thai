@@ -1,6 +1,6 @@
 export type CefrLevel = 'A1' | 'A2' | 'B1' | 'B2' | 'C1';
 
-export type NavTab = 'home' | 'learning' | 'scenarios' | 'translation' | 'media' | 'reflex' | 'community';
+export type NavTab = 'home' | 'learning' | 'vocab' | 'scenarios' | 'translation' | 'media' | 'reflex' | 'community';
 
 export type LanguageMode = 'bilingual' | 'english_only';
 
@@ -389,3 +389,80 @@ export interface TranslationProgressRecord {
   attempts: number;
   lastAnswer: string;
 }
+
+export type VocabSourceType = 'TOEIC 600' | 'Thực tế';
+
+export type VocabStudyMode = 'flashcard' | 'quiz_cloze' | 'ai_usage' | 'srs_review';
+
+export type VocabSrsRating = 'again' | 'hard' | 'good' | 'easy';
+
+export interface VocabSrsRecord {
+  wordId: string;
+  word: string;
+  topicId: string;
+  easeFactor: number;
+  intervalDays: number;
+  repetitions: number;
+  correctCount: number;
+  wrongCount: number;
+  lapseCount: number;
+  streak: number;
+  lastResult: VocabSrsRating;
+  nextReviewDate: string; // YYYY-MM-DD
+  lastReviewedDate: string; // YYYY-MM-DD
+  updatedAtMs: number;
+}
+
+export interface VocabWordItem {
+  id: string;
+  word: string;
+  ipa: string;
+  partOfSpeech: string;
+  meaningVi: string;
+  collocations: string[];
+  exampleEn: string;
+  exampleVi: string;
+  topicId: string;
+  topicTitleVi: string;
+  subtopicVi: string;
+  source: VocabSourceType;
+  level: CefrLevel;
+}
+
+export interface VocabTopicMeta {
+  id: string;
+  parentTopicId: string;
+  parentTitleVi: string;
+  partNumber: 1 | 2;
+  titleVi: string;
+  titleEn: string;
+  descriptionVi: string;
+  source: VocabSourceType;
+  categoryStyleId: string;
+  defaultLevel: CefrLevel;
+}
+
+export interface VocabAiQuestion {
+  targetWord: string;
+  questionEn: string;
+  questionVi: string;
+  usageHintVi: string;
+  starterPhrases: string[];
+}
+
+export interface VocabLevelSample {
+  level: CefrLevel;
+  answerEn: string;
+  answerVi: string;
+  focusNoteVi: string;
+}
+
+export interface VocabAiEvaluation {
+  userAnswerText: string;
+  score: number;
+  usedTargetWord: boolean;
+  feedbackVi: string;
+  correctedEn: string;
+  levelSamples: VocabLevelSample[];
+}
+

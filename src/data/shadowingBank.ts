@@ -1,5 +1,5 @@
 import { ShadowingLessonData } from '../types';
-import { CATEGORY_IMAGES } from './mediaImages';
+import { getYoutubeThumbnail } from './mediaImages';
 import { SHADOWING_PART_1 } from './shadowing/part1';
 import { SHADOWING_PART_2 } from './shadowing/part2';
 import { PRESET_YOUTUBE_SHADOWING_LESSONS, YOUTUBE_ENGLISH_CHANNELS } from './shadowing/youtubeChannels';
@@ -14,7 +14,7 @@ export const PRESET_LINK_SHADOWING_LESSONS: ShadowingLessonData[] = [
     categoryId: 'daily_life',
     categoryTitleVi: 'Cuộc sống hằng ngày',
     descriptionVi: 'Bài mẫu tạo từ link YouTube với phụ đề song ngữ, IPA và mốc thời gian đồng bộ.',
-    imageUrl: CATEGORY_IMAGES.daily_life,
+    imageUrl: getYoutubeThumbnail('U_nzqnXWvSo'),
     channelName: 'Productivity & Habits',
     channelHandle: '@YouTubeFeatured',
     sourceType: 'youtube',

@@ -29,13 +29,13 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
         friendly = 'Không đủ quyền truy cập dữ liệu đám mây. Vui lòng đăng nhập lại bằng Google hoặc tải lại trang.';
       }
       return (
-        <div className="min-h-screen bg-[#0B1120] text-[#F1F5F9] flex items-center justify-center p-6">
-          <div className="max-w-lg w-full bg-[#1E293B] border border-slate-700 rounded-xl p-6 space-y-4">
-            <h2 className="text-xl font-semibold text-rose-400">Đã có sự cố xảy ra</h2>
-            <p className="text-sm text-slate-300 leading-relaxed">{friendly}</p>
+        <div className="min-h-screen bg-[#F4F7FB] dark:bg-[#0B1120] text-slate-900 dark:text-[#F1F5F9] flex items-center justify-center p-6">
+          <div className="max-w-lg w-full bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700 rounded-2xl p-6 space-y-4 shadow-sm">
+            <h2 className="text-xl font-semibold text-rose-600 dark:text-rose-400">Đã có sự cố xảy ra</h2>
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{friendly}</p>
             <button
               onClick={() => window.location.reload()}
-              className="px-4 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 font-medium text-sm rounded-lg transition-colors"
+              className="px-4 py-2 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-medium text-sm rounded-lg transition-colors cursor-pointer"
             >
               Tải lại ứng dụng
             </button>

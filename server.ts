@@ -184,6 +184,149 @@ async function fetchYoutubeVideoMetadata(rawUrl: string): Promise<{ title: strin
   }
 }
 
+interface RawCaptionSegment {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+function cleanCaptionSnippet(raw: string): string {
+  return decodeXmlEntities(raw)
+    .replace(/\[(?:music|applause|laughter|cheering|sound|inaudible)[^\]]*\]/gi, ' ')
+    .replace(/♪+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function mergeCaptionSegmentsIntoSentences(segments: RawCaptionSegment[]): RawCaptionSegment[] {
+  const merged: RawCaptionSegment[] = [];
+  let bufText = '';
+  let bufStart = 0;
+  let bufEnd = 0;
+
+  const flush = () => {
+    const clean = bufText.replace(/\s+/g, ' ').trim();
+    if (clean && /[a-zA-Z0-9]/.test(clean)) {
+      merged.push({
+        startSec: Number(Math.max(0, bufStart).toFixed(1)),
+        endSec: Number(Math.max(bufStart + 0.8, bufEnd).toFixed(1)),
+        text: clean,
+      });
+    }
+    bufText = '';
+  };
+
+  for (const seg of segments) {
+    const snippet = cleanCaptionSnippet(seg.text);
+    if (!snippet) continue;
+
+    if (!bufText) {
+      bufText = snippet;
+      bufStart = seg.startSec;
+      bufEnd = seg.endSec;
+    } else {
+      const gap = seg.startSec - bufEnd;
+      const wordCount = bufText.split(/\s+/).length;
+      const span = bufEnd - bufStart;
+      const endsWithPunctuation = /[.!?]["']?$/.test(bufText);
+
+      if (endsWithPunctuation || gap > 1.3 || (span >= 7 && wordCount >= 12) || wordCount >= 24) {
+        flush();
+        bufText = snippet;
+        bufStart = seg.startSec;
+        bufEnd = seg.endSec;
+      } else {
+        bufText = `${bufText} ${snippet}`;
+        bufEnd = Math.max(bufEnd, seg.endSec);
+      }
+    }
+
+    if (/[.!?]["']?$/.test(bufText) && bufText.split(/\s+/).length >= 4) {
+      flush();
+    }
+  }
+  flush();
+
+  return merged;
+}
+
+async function fetchYoutubeTimedTextCaptions(videoId: string): Promise<RawCaptionSegment[]> {
+  try {
+    const watchResp = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&hl=en`, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!watchResp.ok) return [];
+    const html = await watchResp.text();
+
+    const tracksMatch = html.match(/"captionTracks":(\[[\s\S]*?\])\s*,\s*"(?:audioTracks|translationLanguages|defaultAudioTrackIndex)/);
+    if (!tracksMatch) return [];
+
+    let tracks: Array<{ baseUrl?: string; languageCode?: string; kind?: string; vssId?: string }> = [];
+    try {
+      tracks = JSON.parse(tracksMatch[1]);
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(tracks) || tracks.length === 0) return [];
+
+    const englishTracks = tracks.filter((t) =>
+      typeof t.languageCode === 'string' && t.languageCode.toLowerCase().startsWith('en'),
+    );
+    const chosen =
+      englishTracks.find((t) => t.kind !== 'asr' && t.languageCode?.toLowerCase() === 'en') ||
+      englishTracks.find((t) => t.kind !== 'asr') ||
+      englishTracks[0];
+    if (!chosen?.baseUrl) return [];
+
+    const baseUrl = chosen.baseUrl.replace(/\\u0026/g, '&');
+    const json3Url = baseUrl.includes('fmt=') ? baseUrl.replace(/fmt=[^&]+/, 'fmt=json3') : `${baseUrl}&fmt=json3`;
+
+    const capResp = await fetch(json3Url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SuaSpeak/1.0)' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!capResp.ok) return [];
+    const capBody = await capResp.text();
+
+    const rawSegments: RawCaptionSegment[] = [];
+    if (capBody.trim().startsWith('{')) {
+      const json = safeJsonParse<{
+        events?: Array<{ tStartMs?: number; dDurationMs?: number; segs?: Array<{ utf8?: string }> }>;
+      } | null>(capBody, null);
+      if (json?.events) {
+        for (const ev of json.events) {
+          if (!Array.isArray(ev.segs)) continue;
+          const text = ev.segs.map((s) => s.utf8 || '').join('');
+          if (!text.trim()) continue;
+          const startSec = Number(ev.tStartMs || 0) / 1000;
+          const durSec = Math.max(0.6, Number(ev.dDurationMs || 2500) / 1000);
+          rawSegments.push({ startSec, endSec: startSec + durSec, text });
+        }
+      }
+    } else {
+      const xmlRegex = /<text\s+start="([^"]+)"(?:\s+dur="([^"]+)")?[^>]*>([\s\S]*?)<\/text>/g;
+      let m: RegExpExecArray | null;
+      while ((m = xmlRegex.exec(capBody)) !== null) {
+        const startSec = Number(m[1] || 0);
+        const durSec = Math.max(0.6, Number(m[2] || 2.5));
+        const text = m[3] || '';
+        if (text.trim()) {
+          rawSegments.push({ startSec, endSec: startSec + durSec, text });
+        }
+      }
+    }
+
+    return mergeCaptionSegmentsIntoSentences(rawSegments);
+  } catch {
+    return [];
+  }
+}
+
 interface YoutubeChannelVideoItem {
   videoId: string;
   title: string;
@@ -307,36 +450,47 @@ async function generateWithRetry(
   params: Parameters<GoogleGenAI['models']['generateContent']>[0],
   options: { allowLiteFallback?: boolean; timeoutMs?: number; maxAttempts?: number } = {},
 ) {
-  const { allowLiteFallback = true, timeoutMs = 26000, maxAttempts = 2 } = options;
+  const { allowLiteFallback = true, timeoutMs, maxAttempts } = options;
+  const primaryModel = String(params.model || 'gemini-4-hydrogen');
+  const effectiveTimeout = timeoutMs ?? (allowLiteFallback && primaryModel === 'gemini-4-hydrogen' ? 15000 : 24000);
+  const effectiveAttempts = maxAttempts ?? (allowLiteFallback && primaryModel === 'gemini-4-hydrogen' ? 1 : 2);
   let lastErr: unknown;
 
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+  for (let attempt = 0; attempt < effectiveAttempts; attempt += 1) {
     const start = Date.now();
     try {
-      return await withTimeout(ai.models.generateContent(params), timeoutMs);
+      return await withTimeout(ai.models.generateContent(params), effectiveTimeout);
     } catch (err) {
       lastErr = err;
       if (!isRetryableAiError(err)) throw err;
       const errMsg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
-      // If quota (429) is exhausted on primary model, fail over immediately instead of burning another 429 retry
-      if (allowLiteFallback && params.model === 'gemini-4-hydrogen' && (errMsg.includes('429') || errMsg.includes('resource_exhausted'))) {
+      // If quota (429) or high-demand 503 hits primary model and fallback is allowed, fail over immediately
+      if (
+        allowLiteFallback &&
+        (errMsg.includes('429') || errMsg.includes('resource_exhausted') || errMsg.includes('503') || errMsg.includes('unavailable'))
+      ) {
         break;
       }
       const elapsed = Date.now() - start;
-      if (elapsed >= timeoutMs - 2000) break;
-      if (attempt < maxAttempts - 1) {
-        await sleep(600 + Math.floor(Math.random() * 350));
+      if (elapsed >= effectiveTimeout - 2000) break;
+      if (attempt < effectiveAttempts - 1) {
+        await sleep(500 + Math.floor(Math.random() * 300));
       }
     }
   }
 
-  // Fallback to gemini-3.1-flash-lite with resilient backoff retries on transient 503/timeout spikes
-  if (allowLiteFallback && params.model === 'gemini-4-hydrogen' && isRetryableAiError(lastErr)) {
-    const nextConfig = params.config ? { ...params.config } : undefined;
-    if (nextConfig && 'thinkingConfig' in nextConfig) {
-      delete (nextConfig as Record<string, unknown>).thinkingConfig;
+  // Bidirectional failover between gemini-4-hydrogen <-> gemini-3.1-flash-lite on transient 503/429/timeout spikes
+  if (allowLiteFallback && isRetryableAiError(lastErr)) {
+    const alternateModel = primaryModel === 'gemini-4-hydrogen' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
+    const nextConfig = params.config ? { ...params.config } : {};
+    if (alternateModel === 'gemini-3.1-flash-lite') {
+      if ('thinkingConfig' in nextConfig) {
+        delete (nextConfig as Record<string, unknown>).thinkingConfig;
+      }
+    } else {
+      (nextConfig as Record<string, unknown>).thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
     }
-    const fallbackDelays = [0, 550, 1250];
+    const fallbackDelays = [0, 650];
     for (let i = 0; i < fallbackDelays.length; i += 1) {
       if (fallbackDelays[i] > 0) {
         await sleep(fallbackDelays[i] + Math.floor(Math.random() * 250));
@@ -345,10 +499,10 @@ async function generateWithRetry(
         return await withTimeout(
           ai.models.generateContent({
             ...params,
-            model: 'gemini-3.1-flash-lite',
-            ...(nextConfig ? { config: nextConfig } : {}),
+            model: alternateModel,
+            config: nextConfig,
           }),
-          32000,
+          28000,
         );
       } catch (fallbackErr) {
         lastErr = fallbackErr;
@@ -910,10 +1064,9 @@ Target: "${targetText}"${ipaHint}${speechHintClause}
 
       const callFastPronunciation = async () => {
         const attempts: Array<{ model: string; delayMs: number; timeoutMs: number; thinkingLow?: boolean }> = [
-          { model: 'gemini-3.1-flash-lite', delayMs: 0, timeoutMs: 12000 },
-          { model: 'gemini-3.1-flash-lite', delayMs: 450, timeoutMs: 13000 },
-          { model: 'gemini-4-hydrogen', delayMs: 0, timeoutMs: 16000, thinkingLow: true },
-          { model: 'gemini-3.1-flash-lite', delayMs: 900, timeoutMs: 15000 },
+          { model: 'gemini-3.1-flash-lite', delayMs: 0, timeoutMs: 20000 },
+          { model: 'gemini-4-hydrogen', delayMs: 0, timeoutMs: 18000, thinkingLow: true },
+          { model: 'gemini-3.1-flash-lite', delayMs: 550, timeoutMs: 22000 },
         ];
         let lastErr: unknown;
         for (const step of attempts) {
@@ -1083,10 +1236,9 @@ ${modeNote} Respond naturally in-character as ${aiRole} matching CEFR ${level}.`
 
       const callRoleplayTurn = async () => {
         const attempts: Array<{ model: string; delayMs: number; timeoutMs: number; thinkingLow?: boolean }> = [
-          { model: 'gemini-3.1-flash-lite', delayMs: 0, timeoutMs: 14000 },
-          { model: 'gemini-3.1-flash-lite', delayMs: 500, timeoutMs: 15000 },
+          { model: 'gemini-3.1-flash-lite', delayMs: 0, timeoutMs: 20000 },
           { model: 'gemini-4-hydrogen', delayMs: 0, timeoutMs: 18000, thinkingLow: true },
-          { model: 'gemini-3.1-flash-lite', delayMs: 900, timeoutMs: 16000 },
+          { model: 'gemini-3.1-flash-lite', delayMs: 550, timeoutMs: 22000 },
         ];
         let lastErr: unknown;
         for (const step of attempts) {
@@ -1391,7 +1543,7 @@ Strict requirements:
             },
           },
         },
-        { timeoutMs: 34000 },
+        { allowLiteFallback: true, maxAttempts: 1, timeoutMs: 22000 },
       );
 
       const parsed = safeJsonParse<Record<string, unknown> | null>(response.text, null);
@@ -1616,103 +1768,290 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
         required: ['lessonTitle', 'lines'],
       };
 
-      const response = rawText.trim()
-        ? await generateWithRetry(ai, {
-            model: 'gemini-4-hydrogen',
-            contents: `Take this pasted transcript/lyrics and structure it into 8 to 20 clean shadowing lines with sequential timestamps (startSec, endSec in seconds, realistic speaking duration), accurate IPA, and natural Vietnamese translation:
+      let normalizedLines: Array<{ startSec: number; endSec: number; en: string; vi: string; ipa: string }> = [];
+      let resolvedLessonTitle = resolvedTitle;
+
+      const enrichWithViAndIpa = async (
+        segments: Array<{ startSec: number; endSec: number; text: string }>,
+      ): Promise<Array<{ startSec: number; endSec: number; en: string; vi: string; ipa: string }>> => {
+        if (segments.length === 0) return [];
+        const chunkSize = 30;
+        const batches: Array<Array<{ startSec: number; endSec: number; text: string }>> = [];
+        for (let i = 0; i < segments.length; i += chunkSize) {
+          batches.push(segments.slice(i, i + chunkSize));
+        }
+
+        const translateSchema = {
+          type: Type.OBJECT,
+          properties: {
+            items: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  idx: { type: Type.INTEGER },
+                  vi: { type: Type.STRING },
+                  ipa: { type: Type.STRING },
+                },
+                required: ['idx', 'vi', 'ipa'],
+              },
+            },
+          },
+          required: ['items'],
+        };
+
+        const batchResults: Array<Array<{ idx: number; vi: string; ipa: string }>> = new Array(batches.length).fill([]);
+        let nextBatchIdx = 0;
+        const workerCount = Math.min(3, batches.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (nextBatchIdx < batches.length) {
+              const currentIdx = nextBatchIdx++;
+              const batch = batches[currentIdx];
+              const listText = batch.map((c, idx) => `${idx}: ${c.text}`).join('\n');
+              try {
+                const trResp = await generateWithRetry(
+                  ai,
+                  {
+                    model: 'gemini-3.1-flash-lite',
+                    contents: `Provide natural Vietnamese translation ("vi") and accurate IPA ("ipa") for each numbered English sentence from "${resolvedTitle}" (CEFR ${level}). Keep idx matching 0..${batch.length - 1}:\n${listText}`,
+                    config: {
+                      systemInstruction:
+                        'You are a fast bilingual English-Vietnamese subtitle translator & IPA transcriber. Return compact valid JSON matching every idx.',
+                      responseMimeType: 'application/json',
+                      responseSchema: translateSchema,
+                      maxOutputTokens: 16384,
+                    },
+                  },
+                  { allowLiteFallback: false, maxAttempts: 2, timeoutMs: 26000 },
+                );
+                const trParsed = safeJsonParse<{ items?: Array<{ idx: number; vi: string; ipa: string }> } | null>(
+                  trResp.text,
+                  null,
+                );
+                batchResults[currentIdx] = trParsed?.items || [];
+              } catch {
+                batchResults[currentIdx] = [];
+              }
+            }
+          }),
+        );
+
+        return segments.map((cap, globalIdx) => {
+          const batchIdx = Math.floor(globalIdx / chunkSize);
+          const localIdx = globalIdx % chunkSize;
+          const trItem = batchResults[batchIdx]?.find((x) => x.idx === localIdx);
+          return {
+            startSec: cap.startSec,
+            endSec: cap.endSec,
+            en: clampStr(cap.text, 320, cap.text),
+            vi: clampStr(trItem?.vi || '', 420, ''),
+            ipa: clampStr(trItem?.ipa || '', 320, ''),
+          };
+        });
+      };
+
+      // Strategy A: Try extracting REAL full-video YouTube timedtext captions first (zero sentence limits)
+      if (!rawText.trim() && youtubeVideoId) {
+        const ytCaptions = await fetchYoutubeTimedTextCaptions(youtubeVideoId);
+        if (ytCaptions.length >= 3) {
+          normalizedLines = await enrichWithViAndIpa(ytCaptions);
+        }
+      }
+
+      // Strategy B: Pasted transcript, adaptive windowed Gemini full-video transcription, or topic dialogue generation
+      if (normalizedLines.length === 0) {
+        if (!rawText.trim() && youtubeVideoId) {
+          const verbatimWindowSchema = {
+            type: Type.OBJECT,
+            properties: {
+              lessonTitle: { type: Type.STRING },
+              reachedVideoEnd: { type: Type.BOOLEAN },
+              lines: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    startSec: { type: Type.NUMBER },
+                    endSec: { type: Type.NUMBER },
+                    en: { type: Type.STRING },
+                  },
+                  required: ['startSec', 'endSec', 'en'],
+                },
+              },
+            },
+            required: ['lines'],
+          };
+
+          const windowSec = 240;
+          const maxWindows = 8; // up to 32 minutes of full speech without artificial sentence limits
+          const rawVideoLines: Array<{ startSec: number; endSec: number; text: string }> = [];
+
+          for (let w = 0; w < maxWindows; w += 1) {
+            const winStart = w * windowSec;
+            const winEnd = winStart + windowSec;
+            try {
+              const winResp = await generateWithRetry(
+                ai,
+                {
+                  model: 'gemini-3.1-flash-lite',
+                  contents: [
+                    {
+                      role: 'user',
+                      parts: [
+                        {
+                          fileData: {
+                            fileUri: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+                          },
+                          videoMetadata: {
+                            startOffset: `${winStart}s`,
+                            endOffset: `${winEnd}s`,
+                            fps: 0.25,
+                          },
+                        },
+                        {
+                          text: `Listen carefully to the full ${windowSec}-second clip (${winStart}s to ${winEnd}s of "${resolvedTitle}"${channelHint}).
+Transcribe EVERY SINGLE spoken English sentence verbatim from the start to the end of this clip without omitting, summarizing, or capping lines.
+
+RULES:
+1. "en" MUST be exact verbatim spoken English words.
+2. "startSec" and "endSec" MUST be timestamps in seconds matching the clip.
+3. If the video has already ended before ${winStart}s or there is no speech left, return {"lines": [], "reachedVideoEnd": true}.
+4. Set "reachedVideoEnd" to true ONLY if the video itself finishes inside this clip.`,
+                        },
+                      ],
+                    },
+                  ],
+                  config: {
+                    systemInstruction:
+                      'You are a strict verbatim English video transcriber. Extract every spoken sentence in the requested clip with accurate timestamps and zero omissions.',
+                    responseMimeType: 'application/json',
+                    responseSchema: verbatimWindowSchema,
+                    maxOutputTokens: 65536,
+                  },
+                },
+                { allowLiteFallback: false, maxAttempts: 2, timeoutMs: 45000 },
+              );
+
+              const winParsed = safeJsonParse<{
+                lessonTitle?: string;
+                reachedVideoEnd?: boolean;
+                lines?: Array<{ startSec?: number; endSec?: number; en?: string }>;
+              } | null>(winResp.text, null);
+
+              if (w === 0 && winParsed?.lessonTitle) {
+                resolvedLessonTitle = clampStr(winParsed.lessonTitle, 155, resolvedTitle);
+              }
+
+              const winItems = Array.isArray(winParsed?.lines) ? winParsed.lines : [];
+              const cleaned = winItems
+                .map((item) => {
+                  const en = clampStr(item.en, 320, '');
+                  if (!en) return null;
+                  let start = Math.max(0, Number(item.startSec) || 0);
+                  if (w > 0 && start < winStart) {
+                    start += winStart;
+                  }
+                  start = Math.max(winStart, start);
+                  const endRaw = Number(item.endSec);
+                  let end = Number.isFinite(endRaw) ? endRaw : start + 2.5;
+                  if (w > 0 && end < winStart) {
+                    end += winStart;
+                  }
+                  if (end <= start + 0.3) {
+                    end = start + Math.max(2.0, Math.min(8, en.split(/\s+/).length * 0.45 + 0.8));
+                  }
+                  return {
+                    startSec: Number(start.toFixed(1)),
+                    endSec: Number(end.toFixed(1)),
+                    text: en,
+                  };
+                })
+                .filter((x): x is { startSec: number; endSec: number; text: string } => Boolean(x));
+
+              if (cleaned.length === 0) break;
+
+              const lastPrevEn = rawVideoLines[rawVideoLines.length - 1]?.text.toLowerCase();
+              for (const c of cleaned) {
+                if (lastPrevEn && c.text.toLowerCase() === lastPrevEn && rawVideoLines.length > 0) {
+                  continue;
+                }
+                rawVideoLines.push(c);
+              }
+
+              const maxSegEnd = cleaned[cleaned.length - 1]?.endSec ?? 0;
+              if (winParsed?.reachedVideoEnd && maxSegEnd < winEnd - 25) {
+                break;
+              }
+            } catch {
+              if (rawVideoLines.length > 0) break;
+              throw new Error('Không thể trích xuất phụ đề chuẩn từ video này.');
+            }
+          }
+
+          if (rawVideoLines.length === 0) {
+            return res.status(502).json({ error: 'Không thể trích xuất phụ đề chuẩn từ video này.' });
+          }
+
+          normalizedLines = await enrichWithViAndIpa(rawVideoLines);
+        } else {
+          const response = rawText.trim()
+            ? await generateWithRetry(ai, {
+                model: 'gemini-3.1-flash-lite',
+                contents: `Take this pasted transcript/lyrics and structure ALL meaningful sentences into clean shadowing & dictation lines without truncating or dropping lines, with sequential timestamps (startSec, endSec in seconds, realistic speaking duration), accurate IPA, and natural Vietnamese translation:
 Title: "${resolvedTitle}"${channelHint} (${sourceType}, Level ${level})
 Transcript:
-${rawText.slice(0, 6000)}`,
-            config: {
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              systemInstruction:
-                'You structure authentic English shadowing and dictation scripts with clean timing, IPA, and Vietnamese translations. Keep the English text faithful to the input transcript.',
-              responseMimeType: 'application/json',
-              responseSchema,
-            },
-          })
-        : youtubeVideoId
-          ? await generateWithRetry(
-              ai,
-              {
-                model: 'gemini-3.1-flash-lite',
-                contents: [
-                  {
-                    role: 'user',
-                    parts: [
-                      {
-                        fileData: {
-                          fileUri: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
-                        },
-                        videoMetadata: {
-                          startOffset: '0s',
-                          endOffset: '120s',
-                          fps: 0.25,
-                        },
-                      },
-                      {
-                        text: `Watch and listen carefully to this exact YouTube video ("${resolvedTitle}"${channelHint}).
-Extract a VERBATIM English shadowing & dictation transcript covering the first 12 to 20 meaningful spoken sentences/segments from the video audio (or the core opening spoken section up to ~2 minutes).
-
-CRITICAL ACCURACY RULES:
-1. "en" MUST be the EXACT verbatim spoken English words from the video audio. NEVER invent dialogue, NEVER paraphrase, and NEVER make up lines from the title alone.
-2. "startSec" and "endSec" MUST be real numeric timestamps in TOTAL SECONDS (e.g., 3.2 to 6.5, or 75.0 for 1 minute 15 seconds — NEVER MM.SS like 1.15). If there is an intro music/title pause before speech starts, set line 1 "startSec" to when speech truly begins.
-3. Keep timestamps strictly ascending without overlaps.
-4. Provide accurate IPA ("ipa") for each spoken sentence and natural Vietnamese translation ("vi").
-5. Keep "lessonTitle" concise and faithful to "${resolvedTitle}".`,
-                      },
-                    ],
-                  },
-                ],
+${rawText.slice(0, 50000)}`,
                 config: {
                   systemInstruction:
-                    'You are a strict verbatim video transcription and bilingual English-Vietnamese shadowing coach. Only output exact spoken dialogue/narration actually heard in the video with accurate second timestamps.',
+                    'You structure authentic English shadowing and dictation scripts with clean timing, IPA, and Vietnamese translations. Keep all English sentences faithful to the input transcript without omitting lines.',
+                  responseMimeType: 'application/json',
+                  responseSchema,
+                  maxOutputTokens: 65536,
+                },
+              })
+            : await generateWithRetry(ai, {
+                model: 'gemini-3.1-flash-lite',
+                contents: `Generate a realistic, practical 14-line English spoken dialogue or story segment for Shadowing & Dictation practice based on this ${sourceType} audio:
+Title / Topic: "${resolvedTitle}" (CEFR level ${level}).
+Include sequential timestamps (startSec, endSec starting from 0, ~4-7s per line), accurate IPA, and natural Vietnamese translation.`,
+                config: {
+                  systemInstruction:
+                    'You structure authentic English shadowing and dictation scripts with clean timing, IPA, and Vietnamese translations.',
                   responseMimeType: 'application/json',
                   responseSchema,
                 },
-              },
-              { allowLiteFallback: false, timeoutMs: 45000 },
-            )
-          : await generateWithRetry(ai, {
-              model: 'gemini-4-hydrogen',
-              contents: `Generate a realistic, practical 10-line English spoken dialogue or story segment for Shadowing & Dictation practice based on this ${sourceType} audio:
-Title / Topic: "${resolvedTitle}" (CEFR level ${level}).
-Include sequential timestamps (startSec, endSec starting from 0, ~4-7s per line), accurate IPA, and natural Vietnamese translation.`,
-              config: {
-                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-                systemInstruction:
-                  'You structure authentic English shadowing and dictation scripts with clean timing, IPA, and Vietnamese translations.',
-                responseMimeType: 'application/json',
-                responseSchema,
-              },
-            });
+              });
 
-      const parsed = safeJsonParse<{ lessonTitle?: string; lines?: unknown[] } | null>(response.text, null);
-      if (!parsed || !Array.isArray(parsed.lines) || parsed.lines.length === 0) {
-        return res.status(502).json({ error: 'Không thể trích xuất phụ đề chuẩn từ video này.' });
+          const parsed = safeJsonParse<{ lessonTitle?: string; lines?: unknown[] } | null>(response.text, null);
+          if (!parsed || !Array.isArray(parsed.lines) || parsed.lines.length === 0) {
+            return res.status(502).json({ error: 'Không thể trích xuất phụ đề chuẩn từ video này.' });
+          }
+
+          resolvedLessonTitle = clampStr(parsed.lessonTitle || resolvedTitle, 155, resolvedTitle);
+
+          normalizedLines = parsed.lines
+            .map((item) => {
+              const raw = item as Record<string, unknown>;
+              const en = clampStr(raw.en, 320, '');
+              if (!en) return null;
+              const vi = clampStr(raw.vi, 420, en);
+              const ipa = clampStr(raw.ipa, 320, '');
+              const start = Math.max(0, Number(raw.startSec) || 0);
+              const endRaw = Number(raw.endSec);
+              const fallbackDur = Math.max(2.2, Math.min(8, en.split(/\s+/).length * 0.45 + 1));
+              const end = Number.isFinite(endRaw) && endRaw > start + 0.4 ? endRaw : start + fallbackDur;
+              return {
+                startSec: Number(start.toFixed(1)),
+                endSec: Number(end.toFixed(1)),
+                en,
+                vi,
+                ipa,
+              };
+            })
+            .filter((x): x is { startSec: number; endSec: number; en: string; vi: string; ipa: string } => Boolean(x));
+        }
       }
-
-      const normalizedLines = parsed.lines
-        .map((item) => {
-          const raw = item as Record<string, unknown>;
-          const en = clampStr(raw.en, 320, '');
-          if (!en) return null;
-          const vi = clampStr(raw.vi, 420, en);
-          const ipa = clampStr(raw.ipa, 320, '');
-          const start = Math.max(0, Number(raw.startSec) || 0);
-          const endRaw = Number(raw.endSec);
-          const fallbackDur = Math.max(2.2, Math.min(8, en.split(/\s+/).length * 0.45 + 1));
-          const end = Number.isFinite(endRaw) && endRaw > start + 0.4 ? endRaw : start + fallbackDur;
-          return {
-            startSec: Number(start.toFixed(1)),
-            endSec: Number(end.toFixed(1)),
-            en,
-            vi,
-            ipa,
-          };
-        })
-        .filter((x): x is { startSec: number; endSec: number; en: string; vi: string; ipa: string } => Boolean(x))
-        .slice(0, 40);
 
       for (let i = 1; i < normalizedLines.length; i += 1) {
         if (normalizedLines[i].startSec < normalizedLines[i - 1].startSec) {
@@ -1731,12 +2070,225 @@ Include sequential timestamps (startSec, endSec starting from 0, ~4-7s per line)
       }
 
       res.json({
-        lessonTitle: clampStr(parsed.lessonTitle || resolvedTitle, 155, resolvedTitle),
+        lessonTitle: resolvedLessonTitle,
         channelName: fetchedMeta?.authorName || '',
         lines: normalizedLines,
       });
     } catch (err) {
       sendAiError(res, err, 'Lỗi xử lý phụ đề Media Shadowing.');
+    }
+  });
+
+  // 8d. End-of-lesson Shadowing Evaluation (Score + Strengths + Points to Improve)
+  app.post('/api/ai/shadowing-evaluate', async (req: Request, res: Response) => {
+    try {
+      const {
+        lessonTitle = 'Shadowing Lesson',
+        level = 'B1',
+        totalLines = 0,
+        practicedCount = 0,
+        lineEvaluations = [],
+      } = req.body ?? {};
+
+      const practicedArr = Array.isArray(lineEvaluations) ? lineEvaluations : [];
+      if (practicedArr.length === 0) {
+        return res.status(400).json({ error: 'Bạn hãy thu âm luyện ít nhất 1 câu trong bài trước khi chấm tổng kết.' });
+      }
+
+      const ai = getAiClient();
+      const totalSafe = Math.max(1, Number(totalLines) || practicedArr.length);
+      const practicedSafe = Math.min(totalSafe, Math.max(practicedArr.length, Number(practicedCount) || 0));
+      const completionPercent = Math.round((practicedSafe / totalSafe) * 100);
+      const avgPron = Math.round(
+        practicedArr.reduce((acc: number, x: { score?: number }) => acc + (Number(x.score) || 0), 0) /
+          practicedArr.length,
+      );
+      const lowLines = practicedArr
+        .filter((x: { score?: number }) => (Number(x.score) || 0) < 80)
+        .slice(0, 6)
+        .map((x: { index?: number }) => Number(x.index ?? 0));
+
+      const summaryPreview = practicedArr
+        .slice(0, 15)
+        .map(
+          (x: { index?: number; en?: string; score?: number; missingWords?: string[]; feedbackVi?: string }) =>
+            `Câu #${Number(x.index ?? 0) + 1} (${Number(x.score) || 0}đ): "${x.en || ''}" | Từ sai/thiếu: ${
+              Array.isArray(x.missingWords) && x.missingWords.length ? x.missingWords.join(', ') : 'không'
+            }`,
+        )
+        .join('\n');
+
+      const response = await generateWithRetry(
+        ai,
+        {
+          model: 'gemini-3.1-flash-lite',
+          contents: `Evaluate a Vietnamese learner who just finished a Shadowing session:
+Lesson: "${lessonTitle}" (CEFR ${level})
+Practiced lines: ${practicedSafe}/${totalSafe} (${completionPercent}%), Average pronunciation score: ${avgPron}/100.
+Recorded lines summary:
+${summaryPreview}
+
+Return JSON evaluation in encouraging, practical Vietnamese:
+- overallScore: integer 0..100 (weighted by pronunciation quality and completion)
+- summaryVi: 2 concise sentences summarizing overall Shadowing fluency & rhythm
+- strengthsVi: 2 specific strengths observed
+- improvementsVi: 2 to 3 concrete pronunciation/linking/intonation improvements to practice next`,
+          config: {
+            systemInstruction:
+              'You are a supportive English Shadowing pronunciation coach for Vietnamese learners. Output crisp valid JSON only.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                overallScore: { type: Type.INTEGER },
+                summaryVi: { type: Type.STRING },
+                strengthsVi: { type: Type.ARRAY, items: { type: Type.STRING } },
+                improvementsVi: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: ['overallScore', 'summaryVi', 'strengthsVi', 'improvementsVi'],
+            },
+          },
+        },
+        { allowLiteFallback: true, maxAttempts: 2, timeoutMs: 24000 },
+      );
+
+      const parsed = safeJsonParse<{
+        overallScore?: number;
+        summaryVi?: string;
+        strengthsVi?: string[];
+        improvementsVi?: string[];
+      } | null>(response.text, null);
+
+      if (!parsed) {
+        return res.status(502).json({ error: 'Không thể tổng hợp đánh giá bài Shadowing.' });
+      }
+
+      res.json({
+        overallScore: Math.max(0, Math.min(100, Math.round(Number(parsed.overallScore) || avgPron))),
+        completionPercent,
+        practicedCount: practicedSafe,
+        totalLines: totalSafe,
+        pronunciationAvg: avgPron,
+        summaryVi: parsed.summaryVi || 'Bạn đã hoàn thành tốt phiên luyện Shadowing.',
+        strengthsVi: Array.isArray(parsed.strengthsVi) ? parsed.strengthsVi : [],
+        improvementsVi: Array.isArray(parsed.improvementsVi) ? parsed.improvementsVi : [],
+        recommendedRetryIndices: lowLines,
+      });
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi chấm điểm tổng kết bài Shadowing.');
+    }
+  });
+
+  // 8e. Dictation Submission & AI Evaluation (% Self-Completed + Score + Improvements)
+  app.post('/api/ai/dictation-evaluate', async (req: Request, res: Response) => {
+    try {
+      const {
+        lessonTitle = 'Dictation Lesson',
+        level = 'B1',
+        totalSentences = 0,
+        completedSentences = 0,
+        selfCompletedPercent = 0,
+        avgAccuracy = 0,
+        sentenceDetails = [],
+      } = req.body ?? {};
+
+      const detailsArr = Array.isArray(sentenceDetails) ? sentenceDetails : [];
+      if (detailsArr.length === 0) {
+        return res.status(400).json({ error: 'Bạn hãy nghe chép ít nhất 1 câu trước khi nộp bài.' });
+      }
+
+      const ai = getAiClient();
+      const totalSafe = Math.max(1, Number(totalSentences) || detailsArr.length);
+      const completedSafe = Math.min(totalSafe, Math.max(0, Number(completedSentences) || 0));
+      const selfSafe = Math.max(0, Math.min(100, Math.round(Number(selfCompletedPercent) || 0)));
+      const accSafe = Math.max(0, Math.min(100, Math.round(Number(avgAccuracy) || 0)));
+
+      const prioritizedDetails = [
+        ...detailsArr.filter(
+          (d: { accuracy?: number; hintedWords?: number; revealedAnswer?: boolean }) =>
+            (Number(d.accuracy) || 0) < 100 || (Number(d.hintedWords) || 0) > 0 || Boolean(d.revealedAnswer),
+        ),
+        ...detailsArr.filter(
+          (d: { accuracy?: number; hintedWords?: number; revealedAnswer?: boolean }) =>
+            (Number(d.accuracy) || 0) === 100 && !(Number(d.hintedWords) || 0) && !d.revealedAnswer,
+        ),
+      ].slice(0, 25);
+
+      const detailsPreview = prioritizedDetails
+        .map(
+          (d: {
+            index?: number;
+            targetEn?: string;
+            userText?: string;
+            accuracy?: number;
+            hintedWords?: number;
+            revealedAnswer?: boolean;
+          }) =>
+            `#${Number(d.index ?? 0) + 1} (${Number(d.accuracy) || 0}% | gợi ý ${Number(d.hintedWords) || 0} từ | xem đáp án: ${
+              d.revealedAnswer ? 'có' : 'không'
+            }): Mẫu="${d.targetEn || ''}" | Bạn gõ="${d.userText || ''}"`,
+        )
+        .join('\n');
+
+      const response = await generateWithRetry(
+        ai,
+        {
+          model: 'gemini-3.1-flash-lite',
+          contents: `Evaluate this completed English Dictation submission from a Vietnamese learner:
+Lesson: "${lessonTitle}" (CEFR ${level})
+Completed sentences: ${completedSafe}/${totalSafe}
+Independent self-completion rate (without hint/reveal): ${selfSafe}%
+Average accuracy on attempted lines: ${accSafe}%
+Sentence details:
+${detailsPreview}
+
+Return JSON assessment in clear Vietnamese:
+- score: integer 0..100 reflecting true listening & independent typing mastery
+- summaryVi: 2 clear sentences assessing how much they completed independently (${selfSafe}%) and listening accuracy
+- commonWeaknessesVi: 2 to 3 specific listening/spelling issues observed (e.g. ending sounds -s/-ed, weak forms, contractions, missed function words)
+- improvementPlanVi: 2 concrete tips for their next dictation practice`,
+          config: {
+            systemInstruction:
+              'You are an insightful English listening & dictation coach for Vietnamese learners. Output crisp valid JSON only.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                score: { type: Type.INTEGER },
+                summaryVi: { type: Type.STRING },
+                commonWeaknessesVi: { type: Type.ARRAY, items: { type: Type.STRING } },
+                improvementPlanVi: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: ['score', 'summaryVi', 'commonWeaknessesVi', 'improvementPlanVi'],
+            },
+          },
+        },
+        { allowLiteFallback: true, maxAttempts: 2, timeoutMs: 24000 },
+      );
+
+      const parsed = safeJsonParse<{
+        score?: number;
+        summaryVi?: string;
+        commonWeaknessesVi?: string[];
+        improvementPlanVi?: string[];
+      } | null>(response.text, null);
+
+      if (!parsed) {
+        return res.status(502).json({ error: 'Không thể chấm bài nộp Dictation.' });
+      }
+
+      res.json({
+        score: Math.max(0, Math.min(100, Math.round(Number(parsed.score) || Math.round((selfSafe + accSafe) / 2)))),
+        selfCompletedPercent: selfSafe,
+        accuracyPercent: accSafe,
+        completedSentences: completedSafe,
+        totalSentences: totalSafe,
+        summaryVi: parsed.summaryVi || `Bạn đã tự hoàn thành độc lập ${selfSafe}% bài nghe chép.`,
+        commonWeaknessesVi: Array.isArray(parsed.commonWeaknessesVi) ? parsed.commonWeaknessesVi : [],
+        improvementPlanVi: Array.isArray(parsed.improvementPlanVi) ? parsed.improvementPlanVi : [],
+      });
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi chấm bài Dictation với AI.');
     }
   });
 
@@ -2115,11 +2667,13 @@ Return:
         sampleQuestionEn = '',
         sampleQuestionVi = '',
         userText = '',
+        spokenTextFallback = '',
         audioBase64,
         mimeType = 'audio/webm',
       } = req.body ?? {};
 
-      if (!userText && !audioBase64) {
+      const effectiveText = (typeof userText === 'string' && userText.trim()) || (typeof spokenTextFallback === 'string' && spokenTextFallback.trim()) || '';
+      if (!effectiveText && !audioBase64) {
         return res.status(400).json({ error: 'Vui lòng nhập hoặc nói câu trả lời của bạn.' });
       }
       const ai = getAiClient();
@@ -2131,73 +2685,64 @@ Return:
 
       const modeInstructions =
         mode === 'en_to_vi'
-          ? `Mode: English to Vietnamese translation (CEFR ${level}).
-Source English sentence: "${targetEn}"
-Reference Vietnamese meaning: "${sourceVi}"
-Evaluate how accurately and naturally the learner translated the English meaning into Vietnamese.`
+          ? `Mode: English->Vietnamese (CEFR ${level}).
+EN: "${targetEn}"
+Ref VI: "${sourceVi}"`
           : mode === 'sentence_build'
-            ? `Mode: Question-Building Practice by Topic & Cue Words (CEFR ${level}).
-Topic: "${topicTitleVi}"
-Sample English question shown to learner: "${sampleQuestionEn || targetEn}" (${sampleQuestionVi || sourceVi})
-Target question pattern: "${pattern}"
-Suggested cue words/phrases the learner can use to compose a NEW question: ${JSON.stringify(keywords)}
-Evaluate the learner's English QUESTION:
-- Is it a grammatically accurate, natural English QUESTION (proper auxiliary inversion, WH-word order, tense, politeness at CEFR ${level})?
-- Did they meaningfully adapt the sample question / pattern or incorporate any suggested cue words into a valid question on the topic "${topicTitleVi}"?
-- Note: Do NOT penalize them for creating a NEW question different from the sample question—encouraging creative adaptation using the cue words is the goal! Both "correctedText" and "nativeAlternativeEn" MUST be natural English questions ending with "?".`
-            : `Mode: Vietnamese to English translation (CEFR ${level}).
-Source Vietnamese sentence: "${sourceVi}"
-Target pattern: "${pattern}"
-Reference English sentence: "${targetEn}"
-Evaluate semantic accuracy, grammar, collocation naturalness, and CEFR ${level} appropriateness.`;
+            ? `Mode: Compose English Question (CEFR ${level}, Topic "${topicTitleVi}").
+Sample Q: "${sampleQuestionEn || targetEn}"
+Pattern: "${pattern}" | Cues: ${JSON.stringify(keywords)}
+Check grammar/inversion/politeness & topic fit (do NOT penalize new questions differing from Sample Q; correctedText & nativeAlternativeEn must end with "?").`
+            : `Mode: Vietnamese->English (CEFR ${level}).
+VI: "${sourceVi}" | Pattern: "${pattern}"
+Ref EN: "${targetEn}"`;
 
       parts.push({
         text: `${modeInstructions}
-${audioBase64 ? 'Transcribe the spoken audio accurately into userAnswerText first, then evaluate it.' : `Learner submission: "${userText}" (echo as userAnswerText).`}
-Return JSON with:
-- userAnswerText: string
-- score: integer 0..100
-- isAccurate: boolean (true if score >= 75)
-- naturalnessScore: integer 0..100
-- feedbackVi: clear, constructive Vietnamese explanation pointing out strengths and specific grammar/word-choice improvements
-- correctedText: polished correct version in the target language (${mode === 'en_to_vi' ? 'natural Vietnamese' : 'natural English'})
-- nativeAlternativeEn: 1 idiomatic alternative way a native speaker would say this in English
-- grammarNoteVi: 1 concise takeaway tip in Vietnamese about the sentence pattern or collocation.`,
+${
+  audioBase64
+    ? `Transcribe learner speech into userAnswerText${effectiveText ? ` (browser speech hint: "${effectiveText}")` : ''} and evaluate.`
+    : `Learner answer: "${effectiveText}" (echo as userAnswerText).`
+}
+Return compact JSON: userAnswerText, score (0-100), isAccurate (score>=75), naturalnessScore (0-100), feedbackVi (concise Vietnamese), correctedText, nativeAlternativeEn, grammarNoteVi.`,
       });
 
-      const response = await generateWithRetry(ai, {
-        model: 'gemini-4-hydrogen',
-        contents: { parts },
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          systemInstruction:
-            'You are a thorough, encouraging bilingual English-Vietnamese translation and sentence-building coach.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              userAnswerText: { type: Type.STRING },
-              score: { type: Type.INTEGER },
-              isAccurate: { type: Type.BOOLEAN },
-              naturalnessScore: { type: Type.INTEGER },
-              feedbackVi: { type: Type.STRING },
-              correctedText: { type: Type.STRING },
-              nativeAlternativeEn: { type: Type.STRING },
-              grammarNoteVi: { type: Type.STRING },
+      const response = await generateWithRetry(
+        ai,
+        {
+          model: 'gemini-3.1-flash-lite',
+          contents: { parts },
+          config: {
+            systemInstruction:
+              'You are a fast, helpful bilingual English-Vietnamese translation & sentence-building coach. Keep feedback concise and accurate.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                userAnswerText: { type: Type.STRING },
+                score: { type: Type.INTEGER },
+                isAccurate: { type: Type.BOOLEAN },
+                naturalnessScore: { type: Type.INTEGER },
+                feedbackVi: { type: Type.STRING },
+                correctedText: { type: Type.STRING },
+                nativeAlternativeEn: { type: Type.STRING },
+                grammarNoteVi: { type: Type.STRING },
+              },
+              required: [
+                'userAnswerText',
+                'score',
+                'isAccurate',
+                'naturalnessScore',
+                'feedbackVi',
+                'correctedText',
+                'nativeAlternativeEn',
+                'grammarNoteVi',
+              ],
             },
-            required: [
-              'userAnswerText',
-              'score',
-              'isAccurate',
-              'naturalnessScore',
-              'feedbackVi',
-              'correctedText',
-              'nativeAlternativeEn',
-              'grammarNoteVi',
-            ],
           },
         },
-      });
+        { allowLiteFallback: true, maxAttempts: 2, timeoutMs: 24000 },
+      );
 
       const parsed = safeJsonParse(response.text, null);
       if (!parsed) {
@@ -2206,6 +2751,195 @@ Return JSON with:
       res.json(parsed);
     } catch (err) {
       sendAiError(res, err, 'Lỗi chấm bài luyện dịch & đặt câu.');
+    }
+  });
+
+  // 14. Vocabulary Contextual Question Generator (Mode 3: Use Word to Answer AI Question)
+  app.post('/api/ai/vocab-question', async (req: Request, res: Response) => {
+    try {
+      const {
+        word = '',
+        partOfSpeech = '',
+        meaningVi = '',
+        topicTitleVi = '',
+        exampleEn = '',
+        level = 'B1',
+      } = req.body ?? {};
+
+      if (!word || typeof word !== 'string' || !word.trim()) {
+        return res.status(400).json({ error: 'Thiếu từ vựng mục tiêu để tạo câu hỏi.' });
+      }
+
+      const ai = getAiClient();
+      const response = await generateWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: `Create ONE natural, realistic conversational or workplace question in English for a Vietnamese learner (CEFR ${level}) so they can practice answering using the target vocabulary item "${word.trim()}" (${partOfSpeech}, meaning: "${meaningVi}", topic: "${topicTitleVi}").
+Reference example: "${exampleEn}".
+
+Requirements:
+1. "questionEn": 1 engaging open-ended question (1-2 sentences max) suited to CEFR ${level} where using "${word.trim()}" in the answer feels completely natural.
+2. "questionVi": Clear, natural Vietnamese translation of the question.
+3. "usageHintVi": 1 concise Vietnamese coaching tip showing how to weave "${word.trim()}" (or its natural form) into the answer accurately.
+4. "starterPhrases": 2 short, practical English sentence starters (4-8 words each) helping the learner start their reply.`,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction:
+            'You are a practical bilingual English-Vietnamese vocabulary speaking coach. Return concise valid JSON matching the schema.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              targetWord: { type: Type.STRING },
+              questionEn: { type: Type.STRING },
+              questionVi: { type: Type.STRING },
+              usageHintVi: { type: Type.STRING },
+              starterPhrases: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: ['targetWord', 'questionEn', 'questionVi', 'usageHintVi', 'starterPhrases'],
+          },
+        },
+      });
+
+      const parsed = safeJsonParse<Record<string, unknown> | null>(response.text, null);
+      if (!parsed || typeof parsed.questionEn !== 'string') {
+        return res.status(502).json({ error: 'Không thể tạo câu hỏi luyện dùng từ.' });
+      }
+      res.json({
+        targetWord: clampStr(parsed.targetWord || word, 120, word),
+        questionEn: clampStr(parsed.questionEn, 400, ''),
+        questionVi: clampStr(parsed.questionVi, 450, ''),
+        usageHintVi: clampStr(parsed.usageHintVi, 400, ''),
+        starterPhrases: Array.isArray(parsed.starterPhrases) ? parsed.starterPhrases.slice(0, 3) : [],
+      });
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi tạo câu hỏi dùng từ với AI.');
+    }
+  });
+
+  // 15. Vocabulary Usage Evaluation + Calibrated A1-C1 Sample Answers
+  app.post('/api/ai/vocab-evaluate', async (req: Request, res: Response) => {
+    try {
+      const {
+        targetWord = '',
+        partOfSpeech = '',
+        meaningVi = '',
+        questionEn = '',
+        userText = '',
+        spokenTextFallback = '',
+        audioBase64,
+        mimeType = 'audio/webm',
+        level = 'B1',
+      } = req.body ?? {};
+
+      const effectiveText =
+        (typeof userText === 'string' && userText.trim()) ||
+        (typeof spokenTextFallback === 'string' && spokenTextFallback.trim()) ||
+        '';
+      const hasAudio = typeof audioBase64 === 'string' && audioBase64.trim().length > 64;
+
+      if (!targetWord || !questionEn) {
+        return res.status(400).json({ error: 'Thiếu từ vựng mục tiêu hoặc câu hỏi.' });
+      }
+      if (!effectiveText && !hasAudio) {
+        return res.status(400).json({ error: 'Vui lòng nói hoặc nhập câu trả lời của bạn.' });
+      }
+
+      const ai = getAiClient();
+      const parts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }> = [];
+      if (hasAudio) {
+        parts.push({ inlineData: { mimeType, data: audioBase64 } });
+      }
+
+      parts.push({
+        text: `Target vocabulary item: "${targetWord}" (${partOfSpeech}, Vietnamese meaning: "${meaningVi}").
+Question asked: "${questionEn}"
+Learner target level: CEFR ${level}.
+${
+  hasAudio
+    ? `Transcribe the learner's spoken audio faithfully into userAnswerText${effectiveText ? ` (browser speech hint: "${effectiveText}")` : ''}, then evaluate.`
+    : `Learner answer: "${effectiveText}" (echo cleanly as userAnswerText).`
+}
+
+Evaluate carefully and return compact JSON:
+1. userAnswerText: what the learner said/typed.
+2. score: 0-100 based on answering the question, grammar accuracy, natural collocation, and accurate use of "${targetWord}" (or valid inflected form).
+3. usedTargetWord: boolean (true only if the learner actually used "${targetWord}" or a valid inflected form meaningfully).
+4. feedbackVi: 2-3 clear Vietnamese sentences praising what worked and explaining any grammar/collocation/usage mistake directly.
+5. correctedEn: the learner's own answer corrected and polished into natural English using "${targetWord}".
+6. levelSamples: EXACTLY 5 items, one for EACH CEFR level in order ["A1", "A2", "B1", "B2", "C1"], showing how to answer THIS EXACT question naturally using "${targetWord}" at each level:
+   - A1: short, simple direct sentence (7-11 words).
+   - A2: clear everyday sentence with a simple reason or detail (10-14 words).
+   - B1: natural practical sentence with useful collocations (12-18 words).
+   - B2: fluent workplace/conversational response with strong nuance (15-22 words).
+   - C1: sophisticated, diplomatic or idiomatic executive phrasing (18-26 words).
+   Each item has: { level, answerEn, answerVi, focusNoteVi } where focusNoteVi explains in 1 short Vietnamese line what structure/chunk makes that level effective.`,
+      });
+
+      const response = await generateWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: { parts },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction:
+            'You are an encouraging, precise bilingual English-Vietnamese speaking & vocabulary tutor. Output valid JSON matching the exact schema.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              userAnswerText: { type: Type.STRING },
+              score: { type: Type.INTEGER },
+              usedTargetWord: { type: Type.BOOLEAN },
+              feedbackVi: { type: Type.STRING },
+              correctedEn: { type: Type.STRING },
+              levelSamples: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    level: { type: Type.STRING },
+                    answerEn: { type: Type.STRING },
+                    answerVi: { type: Type.STRING },
+                    focusNoteVi: { type: Type.STRING },
+                  },
+                  required: ['level', 'answerEn', 'answerVi', 'focusNoteVi'],
+                },
+              },
+            },
+            required: ['userAnswerText', 'score', 'usedTargetWord', 'feedbackVi', 'correctedEn', 'levelSamples'],
+          },
+        },
+      });
+
+      const parsed = safeJsonParse<Record<string, unknown> | null>(response.text, null);
+      if (!parsed || !Array.isArray(parsed.levelSamples)) {
+        return res.status(502).json({ error: 'Không thể chấm câu và tạo câu mẫu theo cấp độ.' });
+      }
+
+      const levelOrder = ['A1', 'A2', 'B1', 'B2', 'C1'];
+      const seenLevels = new Set<string>();
+      const normalizedSamples = (parsed.levelSamples as Array<Record<string, unknown>>)
+        .map((s, idx) => ({
+          level: levelOrder.includes(String(s.level)) ? String(s.level) : levelOrder[Math.min(idx, 4)],
+          answerEn: clampStr(s.answerEn, 320, ''),
+          answerVi: clampStr(s.answerVi, 360, ''),
+          focusNoteVi: clampStr(s.focusNoteVi, 260, ''),
+        }))
+        .filter((s) => {
+          if (!s.answerEn || seenLevels.has(s.level)) return false;
+          seenLevels.add(s.level);
+          return true;
+        });
+
+      res.json({
+        userAnswerText: clampStr(parsed.userAnswerText || effectiveText, 400, effectiveText),
+        score: typeof parsed.score === 'number' ? Math.max(0, Math.min(100, Math.round(parsed.score))) : 75,
+        usedTargetWord: Boolean(parsed.usedTargetWord),
+        feedbackVi: clampStr(parsed.feedbackVi, 600, ''),
+        correctedEn: clampStr(parsed.correctedEn, 320, ''),
+        levelSamples: normalizedSamples,
+      });
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi chấm câu trả lời dùng từ với AI.');
     }
   });
 

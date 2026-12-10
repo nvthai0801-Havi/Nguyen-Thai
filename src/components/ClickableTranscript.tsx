@@ -15,7 +15,7 @@ export const ClickableTranscript: React.FC<ClickableTranscriptProps> = ({
   progressRatio = 0,
   isPlaying = false,
   onWordClick,
-  className = 'text-xl leading-relaxed font-medium text-slate-100',
+  className = 'text-xl leading-relaxed font-medium text-slate-900 dark:text-slate-100',
 }) => {
   const tokens = text.split(/(\s+)/);
   const wordTokens = tokens.filter((t) => t.trim().length > 0);
@@ -61,11 +61,11 @@ export const ClickableTranscript: React.FC<ClickableTranscriptProps> = ({
             type="button"
             onClick={() => cleanLookup && onWordClick(cleanLookup, text)}
             title="Bấm để tra từ điển nhanh"
-            className={`inline text-left rounded px-0.5 transition-colors duration-150 cursor-pointer hover:bg-sky-500/20 hover:text-sky-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 ${
+            className={`inline text-left rounded px-0.5 transition-colors duration-150 cursor-pointer hover:bg-sky-500/15 hover:text-sky-700 dark:hover:bg-sky-500/20 dark:hover:text-sky-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-500 dark:focus-visible:ring-sky-400 ${
               isCurrentAudioWord
-                ? 'bg-sky-500/25 text-sky-200'
+                ? 'bg-sky-500/20 text-sky-800 dark:bg-sky-500/25 dark:text-sky-200'
                 : isInChunk
-                  ? 'text-sky-300 underline decoration-sky-400/70 decoration-2 underline-offset-4'
+                  ? 'text-sky-700 dark:text-sky-300 underline decoration-sky-500/70 dark:decoration-sky-400/70 decoration-2 underline-offset-4'
                   : ''
             }`}
           >

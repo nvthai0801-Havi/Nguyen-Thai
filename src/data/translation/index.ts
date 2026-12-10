@@ -20,9 +20,9 @@ export const ALL_TRANSLATION_EXERCISES: TranslationExerciseItem[] = [
 }));
 
 export const TRANSLATION_LEVEL_TARGET_COUNTS: Record<CefrLevel, number> = {
-  A1: 50,
-  A2: 60,
-  B1: 60,
-  B2: 50,
-  C1: 50,
+  A1: 160,
+  A2: 160,
+  B1: 160,
+  B2: 160,
+  C1: 160,
 };

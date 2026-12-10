@@ -1,4 +1,5 @@
 import { TranslationExerciseItem } from '../../types';
+import { TRANSLATION_C1_EXTRA } from './c1Extra';
 
 export const TRANSLATION_C1: TranslationExerciseItem[] = [
   {
@@ -1354,5 +1355,6 @@ export const TRANSLATION_C1: TranslationExerciseItem[] = [
     ],
     "alternativeEn": "I share your view that diversity is essential to innovation.",
     "sourceLabel": "Cambridge CEFR C1"
-  }
+  },
+  ...TRANSLATION_C1_EXTRA,
 ];

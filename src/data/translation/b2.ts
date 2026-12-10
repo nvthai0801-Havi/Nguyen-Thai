@@ -1,4 +1,5 @@
 import { TranslationExerciseItem } from '../../types';
+import { TRANSLATION_B2_EXTRA } from './b2Extra';
 
 export const TRANSLATION_B2: TranslationExerciseItem[] = [
   {
@@ -1350,5 +1351,6 @@ export const TRANSLATION_B2: TranslationExerciseItem[] = [
     ],
     "alternativeEn": "It is quite sad news; I sincerely hope for a quick resolution.",
     "sourceLabel": "Cambridge CEFR B2"
-  }
+  },
+  ...TRANSLATION_B2_EXTRA,
 ];

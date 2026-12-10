@@ -6,6 +6,7 @@ import {
   BookmarkPlus,
   BookOpen,
   CheckCircle2,
+  Languages,
   Layers,
   Mic,
   Pause,
@@ -17,10 +18,12 @@ import {
 } from 'lucide-react';
 import { CURATED_STRUCTURED_LESSONS, CURRICULUM_CATEGORIES } from '../data/curriculum';
 import { getCuratedStructuredLesson } from '../data/curatedLessons';
+import { getCategoryBentoStyle } from '../data/mediaImages';
 import {
   CefrLevel,
   CurriculumCategory,
   CurriculumTopic,
+  LanguageMode,
   LessonProgressRecord,
   MistakeReviewRecord,
   PracticeSessionRecord,
@@ -41,6 +44,7 @@ import {
   stopActiveAudio,
 } from '../utils/audio';
 import { ClickableTranscript } from './ClickableTranscript';
+import { CategoryArtwork, FeatureCardArtwork } from './MascotIllustrations';
 import { PronunciationResultPanel } from './PronunciationResultPanel';
 import { WaveformMeter } from './WaveformMeter';
 
@@ -56,6 +60,8 @@ interface LearningJourneyViewProps {
   recommendedLevel?: CefrLevel;
   preferredCategories?: string[];
   lessonProgress: LessonProgressRecord[];
+  languageMode?: LanguageMode;
+  onChangeLanguageMode?: (mode: LanguageMode) => void;
   onSaveWord: (entry: Omit<SavedWordRecord, 'id'>) => Promise<void>;
   onSaveMistake: (mistake: Omit<MistakeReviewRecord, 'id' | 'createdAtMs' | 'reviewed'>) => Promise<void>;
   onSaveLessonProgress: (progress: LessonProgressRecord, xpEarned: number) => Promise<void>;
@@ -78,12 +84,20 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
   recommendedLevel = 'B1',
   preferredCategories = [],
   lessonProgress,
+  languageMode: propLanguageMode,
+  onChangeLanguageMode,
   onSaveWord,
   onSaveMistake,
   onSaveLessonProgress,
   onSaveRoleplaySession,
   onLookupWord,
 }) => {
+  const [localLanguageMode, setLocalLanguageMode] = useState<LanguageMode>('bilingual');
+  const effectiveLanguageMode = propLanguageMode ?? localLanguageMode;
+  const setLanguageMode = (mode: LanguageMode) => {
+    setLocalLanguageMode(mode);
+    onChangeLanguageMode?.(mode);
+  };
   const [selectedCategory, setSelectedCategory] = useState<CurriculumCategory | null>(null);
   const [selectedLevel, setSelectedLevel] = useState<CefrLevel>(recommendedLevel);
   const [activeLesson, setActiveLesson] = useState<StructuredLessonData | null>(null);
@@ -402,6 +416,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
         level: activeLesson.level,
         userRole: activeLesson.userRole,
         aiRole: activeLesson.aiRole,
+        languageMode: effectiveLanguageMode,
         history: turns.map((t) => ({ speaker: t.roleName, text: t.text })),
         ...payload,
       });
@@ -540,37 +555,51 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
   if (!activeLesson) {
     return (
       <div className="space-y-6">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-          <div>
-            <div className="text-xs text-sky-300 font-medium">
-              Flow 2 · 8 Danh mục · 50 Chủ đề thực chiến A1–C1
+        <section className="hero-grid-bg rounded-3xl border border-slate-200/80 dark:border-slate-800 px-5 py-6 md:px-8 md:py-7 shadow-xs">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex items-start gap-4 max-w-2xl">
+              <div className="hidden sm:flex w-20 h-20 rounded-2xl bg-[#DCEAFE] dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800/60 items-center justify-center shrink-0 p-1.5">
+                <FeatureCardArtwork variant="lessons" />
+              </div>
+              <div>
+                <div className="text-xs text-sky-700 dark:text-sky-300 font-semibold">
+                  8 Danh mục · 50 Chủ đề thực chiến A1–C1
+                </div>
+                <h1 className="text-2xl md:text-3xl font-bold text-[#243658] dark:text-slate-50 tracking-tight leading-snug mt-1">
+                  {selectedCategory ? (
+                    `${selectedCategory.number}. ${selectedCategory.titleEn} — ${selectedCategory.titleVi}`
+                  ) : (
+                    <>
+                      <span className="inline-block bg-[#FDE047] dark:bg-amber-400 text-[#1E293B] px-2.5 py-0.5 rounded-lg -rotate-1 mr-1.5">
+                        Lộ Trình Học
+                      </span>
+                      Theo Danh Mục &amp; Chủ Đề
+                    </>
+                  )}
+                </h1>
+                <p className="text-sm text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed">
+                  {selectedCategory
+                    ? selectedCategory.descriptionVi
+                    : 'Chọn 1 trong 8 danh mục chuyên đề bên dưới để học bài bản: Từ vựng → Cụm câu → Hội thoại → Quiz → Thực hành nói → AI Roleplay.'}
+                </p>
+              </div>
             </div>
-            <h1 className="text-2xl md:text-3xl font-semibold text-slate-50 mt-1">
-              {selectedCategory
-                ? `${selectedCategory.number}. ${selectedCategory.titleEn} — ${selectedCategory.titleVi}`
-                : 'Lộ Trình Học Theo Danh Mục & Chủ Đề'}
-            </h1>
-            <p className="text-sm text-slate-400 mt-1 max-w-2xl">
-              {selectedCategory
-                ? selectedCategory.descriptionVi
-                : 'Chọn 1 trong 8 danh mục chuyên đề bên dưới để học bài bản: Từ vựng → Cụm câu → Hội thoại → Quiz → Thực hành nói → AI Roleplay.'}
-            </p>
-          </div>
 
-          {selectedCategory && (
-            <button
-              type="button"
-              onClick={() => setSelectedCategory(null)}
-              className="px-4 py-2 bg-[#1E293B] hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              Tất cả 8 danh mục
-            </button>
-          )}
-        </div>
+            {selectedCategory && (
+              <button
+                type="button"
+                onClick={() => setSelectedCategory(null)}
+                className="px-4 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[#243658] dark:text-slate-200 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-xs shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Tất cả 8 danh mục
+              </button>
+            )}
+          </div>
+        </section>
 
         {loadingLesson && (
-          <div className="bg-[#1E293B] border border-sky-500/40 rounded-xl p-6 text-sm text-sky-300 flex items-center gap-3">
+          <div className="bg-white dark:bg-[#1E293B] border border-sky-300 dark:border-sky-500/40 rounded-xl p-6 text-sm text-sky-700 dark:text-sky-300 flex items-center gap-3 shadow-sm dark:shadow-none">
             <Sparkles className="w-5 h-5 animate-spin shrink-0" />
             <span>
               AI đang biên soạn bài học thực chiến cấp độ {selectedLevel}: từ vựng ứng dụng, cụm diễn đạt tự nhiên, hội thoại {EXPECTED_DIALOGUE_LINES[selectedLevel]} câu và Quiz...
@@ -579,7 +608,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
         )}
 
         {errorMsg && (
-          <div className="bg-rose-950/40 border border-rose-800/60 rounded-xl p-4 text-xs text-rose-300 flex flex-wrap items-center justify-between gap-3">
+          <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-xl p-4 text-xs text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{errorMsg}</span>
@@ -590,7 +619,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                   <button
                     type="button"
                     onClick={() => openTopicLesson(lastRetryTarget.topic, lastRetryTarget.topic.defaultLevel)}
-                    className="px-3 py-1.5 bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-sky-100 font-medium rounded-lg cursor-pointer"
+                    className="px-3 py-1.5 bg-sky-100 hover:bg-sky-200 dark:bg-sky-500/20 dark:hover:bg-sky-500/30 border border-sky-300 dark:border-sky-400/50 text-sky-800 dark:text-sky-100 font-medium rounded-lg cursor-pointer"
                   >
                     Mở bài chuẩn {lastRetryTarget.topic.defaultLevel}
                   </button>
@@ -598,7 +627,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 <button
                   type="button"
                   onClick={() => openTopicLesson(lastRetryTarget.topic, lastRetryTarget.level)}
-                  className="px-3 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-rose-100 font-medium rounded-lg cursor-pointer"
+                  className="px-3 py-1.5 bg-rose-100 hover:bg-rose-200 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 border border-rose-300 dark:border-rose-400/50 text-rose-800 dark:text-rose-100 font-medium rounded-lg cursor-pointer"
                 >
                   Thử lại ngay
                 </button>
@@ -607,73 +636,79 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
           </div>
         )}
 
-        {selectedCategory && (
-          <div className="relative overflow-hidden rounded-2xl border border-slate-800 bg-[#0F172A] h-40 md:h-44 flex items-end">
-            <img
-              src={selectedCategory.imageUrl}
-              alt={selectedCategory.titleEn}
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover opacity-55"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0B1120] via-[#0B1120]/70 to-[#0B1120]/30" />
-            <div className="relative z-10 p-5 md:p-6 flex flex-wrap items-end justify-between gap-4 w-full">
-              <div>
-                <div className="text-xs font-mono text-sky-300">
-                  0{selectedCategory.number} · {selectedCategory.topics.length} chủ đề thực chiến
+        {selectedCategory && (() => {
+          const selBento = getCategoryBentoStyle(selectedCategory.id);
+          return (
+            <div
+              className={`rounded-2xl border-2 border-[#243658] dark:border-sky-400/70 shadow-[0_3px_0_#243658] dark:shadow-none ${selBento.pastelBg} p-5 md:p-6 flex flex-wrap items-center justify-between gap-4`}
+            >
+              <div className="flex items-center gap-4">
+                <div className="w-16 h-16 rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center shrink-0">
+                  <CategoryArtwork categoryId={selectedCategory.id} className="w-11 h-11" />
                 </div>
-                <div className="text-xl md:text-2xl font-semibold text-slate-50 mt-0.5">
-                  {selectedCategory.titleEn} — {selectedCategory.titleVi}
+                <div>
+                  <div className={`text-xs font-mono font-bold ${selBento.badgeText}`}>
+                    0{selectedCategory.number} · {selectedCategory.topics.length} chủ đề thực chiến
+                  </div>
+                  <div className="text-xl md:text-2xl font-bold text-[#243658] dark:text-slate-50 mt-0.5">
+                    {selectedCategory.titleEn} — {selectedCategory.titleVi}
+                  </div>
                 </div>
               </div>
-              <div className="text-xs text-slate-300 font-mono tabular-nums">
+              <div className="px-3.5 py-2 rounded-xl bg-white/90 dark:bg-slate-900/85 border border-slate-200 dark:border-slate-700 text-xs text-[#243658] dark:text-slate-200 font-mono font-semibold tabular-nums">
                 Đã hoàn thành {lessonProgress.filter((p) => p.categoryId === selectedCategory.id).length}/
                 {selectedCategory.topics.length} chủ đề
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {!selectedCategory ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
             {CURRICULUM_CATEGORIES.map((cat) => {
               const isPreferred = preferredCategories.includes(cat.id);
               const doneCount = lessonProgress.filter((p) => p.categoryId === cat.id).length;
+              const bento = getCategoryBentoStyle(cat.id);
               return (
                 <button
                   key={cat.id}
                   type="button"
                   onClick={() => setSelectedCategory(cat)}
-                  className="group text-left bg-[#1E293B] border border-slate-700/80 hover:border-sky-500/60 rounded-xl overflow-hidden flex flex-col justify-between transition-all cursor-pointer"
+                  className={`group text-left bg-white dark:bg-[#1E293B] rounded-2xl overflow-hidden flex flex-col justify-between transition-all duration-150 hover:-translate-y-0.5 cursor-pointer ${
+                    isPreferred
+                      ? 'border-2 border-[#243658] dark:border-sky-400 shadow-[0_3px_0_#243658] dark:shadow-none'
+                      : 'border border-slate-200 dark:border-slate-700/80 hover:border-[#243658] dark:hover:border-sky-400 shadow-xs'
+                  }`}
                 >
                   <div>
-                    <div className="h-32 bg-slate-900 relative overflow-hidden">
-                      <img
-                        src={cat.imageUrl}
-                        alt={cat.titleEn}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover opacity-80 group-hover:scale-105 transition-transform duration-300"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#1E293B] via-[#1E293B]/35 to-transparent" />
-                      <div className="absolute bottom-2.5 left-4 right-4 flex items-center justify-between text-xs">
-                        <span className="font-mono font-semibold text-sky-300">
+                    <div className={`px-4 py-4 flex items-center justify-between border-b border-slate-100 dark:border-slate-700/80 ${bento.pastelBg}`}>
+                      <CategoryArtwork categoryId={cat.id} className="w-12 h-12 group-hover:scale-105 transition-transform" />
+                      <div className="text-right space-y-1">
+                        <div className={`text-xs font-mono font-bold tabular-nums ${bento.badgeText}`}>
                           0{cat.number} · {cat.topics.length} chủ đề
-                        </span>
-                        {isPreferred && <span className="text-emerald-300 font-semibold">Ưu tiên</span>}
+                        </div>
+                        {isPreferred && (
+                          <div className="text-[11px] font-bold text-[#243658] dark:text-amber-200 bg-[#FDE047] dark:bg-amber-500/20 px-2 py-0.5 rounded-md inline-block">
+                            Gợi ý cho bạn
+                          </div>
+                        )}
                       </div>
                     </div>
 
                     <div className="p-4 space-y-1.5">
-                      <h3 className="text-base font-semibold text-slate-100">{cat.titleEn}</h3>
-                      <div className="text-xs font-medium text-sky-300">{cat.titleVi}</div>
-                      <p className="text-xs text-slate-400 leading-relaxed line-clamp-2">{cat.descriptionVi}</p>
+                      <h3 className="text-base font-bold text-[#243658] dark:text-slate-100">{cat.titleEn}</h3>
+                      <div className="text-xs font-semibold text-sky-700 dark:text-sky-300">{cat.titleVi}</div>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2">
+                        {cat.descriptionVi}
+                      </p>
                     </div>
                   </div>
 
-                  <div className="px-4 pb-4 pt-2.5 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
+                  <div className="px-4 pb-4 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                     <span className="font-mono tabular-nums">
                       Đã xong {doneCount}/{cat.topics.length}
                     </span>
-                    <span className="text-sky-300 inline-flex items-center gap-1 font-medium group-hover:translate-x-0.5 transition-transform">
+                    <span className="text-[#243658] dark:text-sky-300 inline-flex items-center gap-1 font-semibold group-hover:translate-x-0.5 transition-transform">
                       Mở danh mục <ArrowRight className="w-3.5 h-3.5" />
                     </span>
                   </div>
@@ -684,16 +719,16 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
         ) : (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-slate-400">Chọn độ khó & độ dài hội thoại:</span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">Chọn độ khó & độ dài hội thoại:</span>
               {(['A1', 'A2', 'B1', 'B2', 'C1'] as CefrLevel[]).map((lvl) => (
                 <button
                   key={lvl}
                   type="button"
                   onClick={() => setSelectedLevel(lvl)}
-                  className={`px-3 py-1.5 text-xs font-mono tabular-nums rounded-lg border cursor-pointer ${
+                  className={`px-3 py-1.5 text-xs font-mono tabular-nums rounded-lg border cursor-pointer transition-colors ${
                     selectedLevel === lvl
-                      ? 'bg-sky-500 text-slate-950 border-sky-400 font-semibold'
-                      : 'bg-[#1E293B] border-slate-700 text-slate-300'
+                      ? 'bg-[#243658] text-white border-[#243658] dark:bg-sky-500 dark:text-slate-950 dark:border-sky-400 font-semibold'
+                      : 'bg-white dark:bg-[#1E293B] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                   }`}
                 >
                   {lvl} · {EXPECTED_DIALOGUE_LINES[lvl]} câu
@@ -707,21 +742,23 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 return (
                   <div
                     key={topic.id}
-                    className="bg-[#1E293B] border border-slate-700/80 rounded-xl p-5 flex flex-col justify-between gap-4"
+                    className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-5 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none"
                   >
                     <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs text-slate-400">
-                        <span className="font-mono text-sky-300">Gợi ý {topic.defaultLevel}</span>
+                      <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                        <span className="font-mono text-sky-700 dark:text-sky-300 font-semibold">
+                          Gợi ý {topic.defaultLevel}
+                        </span>
                         {completed && (
-                          <span className="text-emerald-300 inline-flex items-center gap-1">
+                          <span className="text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1 font-medium">
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             Đã học ({completed.roleplayScore}%)
                           </span>
                         )}
                       </div>
-                      <h3 className="text-base font-semibold text-slate-100">{topic.titleVi}</h3>
-                      <div className="text-xs text-slate-400">{topic.titleEn}</div>
-                      <p className="text-xs text-slate-300 leading-relaxed pt-1">{topic.summaryVi}</p>
+                      <h3 className="text-base font-semibold text-[#243658] dark:text-slate-100">{topic.titleVi}</h3>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">{topic.titleEn}</div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed pt-1">{topic.summaryVi}</p>
                     </div>
 
                     <div className="flex gap-2">
@@ -729,7 +766,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                         type="button"
                         onClick={() => openTopicLesson(topic, topic.defaultLevel)}
                         disabled={loadingLesson}
-                        className="flex-1 px-3.5 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs rounded-lg cursor-pointer disabled:opacity-50"
+                        className="flex-1 px-3.5 py-2 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-xs rounded-lg cursor-pointer disabled:opacity-50"
                       >
                         Học bài chuẩn ({topic.defaultLevel})
                       </button>
@@ -738,7 +775,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                           type="button"
                           onClick={() => openTopicLesson(topic, selectedLevel)}
                           disabled={loadingLesson}
-                          className="px-3 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs rounded-lg cursor-pointer disabled:opacity-50"
+                          className="px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-200 text-xs rounded-lg cursor-pointer disabled:opacity-50"
                         >
                           Bản AI {selectedLevel}
                         </button>
@@ -773,38 +810,66 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
           <button
             type="button"
             onClick={() => setActiveLesson(null)}
-            className="p-2 bg-[#1E293B] hover:bg-slate-700 border border-slate-700 rounded-lg text-slate-300 cursor-pointer"
+            className="p-2 bg-white dark:bg-[#1E293B] hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300 cursor-pointer shadow-sm dark:shadow-none"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div>
-            <div className="text-xs text-slate-400">
-              <span className="font-mono text-sky-300">{activeLesson.level}</span> · {activeLesson.titleEn}
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-mono text-sky-700 dark:text-sky-300 font-semibold">{activeLesson.level}</span> · {activeLesson.titleEn}
             </div>
-            <h2 className="text-xl font-semibold text-slate-100">{activeLesson.titleVi}</h2>
+            <h2 className="text-xl font-semibold text-[#243658] dark:text-slate-100">{activeLesson.titleVi}</h2>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#1E293B] border border-slate-800 rounded-lg">
-          {STEP_LABELS.map((s) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-lg text-xs shadow-sm dark:shadow-none">
+            <Languages className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 ml-1 mr-0.5" />
             <button
-              key={s.id}
               type="button"
-              onClick={() => setStep(s.id)}
-              className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                step === s.id || (step === 'review_mistakes' && s.id === 'quiz')
-                  ? 'bg-sky-500 text-slate-950 font-semibold'
-                  : 'text-slate-400 hover:text-slate-100'
+              onClick={() => setLanguageMode('bilingual')}
+              className={`px-2 py-1 rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                effectiveLanguageMode === 'bilingual'
+                  ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
-              {s.label}
+              Song ngữ
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setLanguageMode('english_only')}
+              className={`px-2 py-1 rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                effectiveLanguageMode === 'english_only'
+                  ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              English Only
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-lg shadow-sm dark:shadow-none">
+            {STEP_LABELS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setStep(s.id)}
+                className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  step === s.id || (step === 'review_mistakes' && s.id === 'quiz')
+                    ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
       {errorMsg && (
-        <div className="flex items-center gap-2 text-xs text-rose-300 bg-rose-950/40 border border-rose-800/60 rounded-lg p-3">
+        <div className="flex items-center gap-2 text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-lg p-3">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{errorMsg}</span>
         </div>
@@ -812,18 +877,18 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
 
       {/* Step 1: Lesson Introduction */}
       {step === 'intro' && (
-        <div className="bg-[#1E293B] border border-slate-700/80 rounded-xl p-6 space-y-5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-sky-300">
+        <div className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-6 space-y-5 shadow-sm dark:shadow-none">
+          <div className="flex items-center gap-2 text-sm font-semibold text-sky-700 dark:text-sky-300">
             <BookOpen className="w-4 h-4" />
             Lesson Introduction — Tổng quan bài học
           </div>
-          <p className="text-sm text-slate-200 leading-relaxed">{activeLesson.introVi}</p>
+          <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">{activeLesson.introVi}</p>
           <div className="space-y-2">
-            <div className="text-xs font-semibold text-slate-300">Mục tiêu đạt được sau bài học:</div>
-            <ul className="space-y-1.5 text-xs text-slate-300">
+            <div className="text-xs font-semibold text-slate-800 dark:text-slate-300">Mục tiêu đạt được sau bài học:</div>
+            <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
               {activeLesson.objectivesVi.map((o, i) => (
                 <li key={i} className="flex items-center gap-2">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <span>{o}</span>
                 </li>
               ))}
@@ -832,7 +897,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
           <button
             type="button"
             onClick={() => setStep('vocab')}
-            className="px-5 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm rounded-lg inline-flex items-center gap-2 cursor-pointer"
+            className="px-5 py-2.5 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-sm rounded-lg inline-flex items-center gap-2 cursor-pointer"
           >
             Bước 2: Học Từ vựng
             <ArrowRight className="w-4 h-4" />
@@ -845,11 +910,14 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {activeLesson.vocabulary.map((v, i) => (
-              <div key={i} className="bg-[#1E293B] border border-slate-700/80 rounded-xl p-5 space-y-2.5">
+              <div
+                key={i}
+                className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-5 space-y-2.5 shadow-sm dark:shadow-none"
+              >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-lg font-semibold text-slate-50">{v.word}</div>
-                    <div className="text-xs font-mono text-sky-300">
+                    <div className="text-lg font-semibold text-[#243658] dark:text-slate-50">{v.word}</div>
+                    <div className="text-xs font-mono text-sky-700 dark:text-sky-300">
                       {v.ipa} · {v.partOfSpeech}
                     </div>
                   </div>
@@ -857,24 +925,28 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                     <button
                       type="button"
                       onClick={() => playTtsAudio(v.word)}
-                      className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-sky-300 cursor-pointer"
+                      className="p-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-lg text-sky-700 dark:text-sky-300 cursor-pointer"
                     >
                       <Volume2 className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
                       onClick={() => onSaveWord(v)}
-                      className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-emerald-300 cursor-pointer"
+                      className="p-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-lg text-emerald-700 dark:text-emerald-300 cursor-pointer"
                       title="Lưu vào sổ tay"
                     >
                       <BookmarkPlus className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
-                <div className="text-sm font-medium text-slate-100">{v.meaningVi}</div>
-                <div className="bg-slate-900/70 rounded-lg p-3 text-xs space-y-1">
-                  <div className="text-slate-200">"{v.exampleEn}"</div>
-                  <div className="text-slate-400">{v.exampleVi}</div>
+                {effectiveLanguageMode === 'bilingual' && (
+                  <div className="text-sm font-medium text-slate-900 dark:text-slate-100">{v.meaningVi}</div>
+                )}
+                <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-transparent rounded-lg p-3 text-xs space-y-1">
+                  <div className="text-slate-800 dark:text-slate-200">"{v.exampleEn}"</div>
+                  {effectiveLanguageMode === 'bilingual' && (
+                    <div className="text-slate-500 dark:text-slate-400">{v.exampleVi}</div>
+                  )}
                 </div>
               </div>
             ))}
@@ -883,7 +955,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
             <button
               type="button"
               onClick={() => setStep('expressions')}
-              className="px-5 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm rounded-lg inline-flex items-center gap-2 cursor-pointer"
+              className="px-5 py-2.5 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-sm rounded-lg inline-flex items-center gap-2 cursor-pointer"
             >
               Bước 3: Học Cụm câu thực tế
               <ArrowRight className="w-4 h-4" />
@@ -897,21 +969,28 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {activeLesson.expressions.map((ex, i) => (
-              <div key={i} className="bg-[#1E293B] border border-slate-700/80 rounded-xl p-5 space-y-2.5">
+              <div
+                key={i}
+                className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-5 space-y-2.5 shadow-sm dark:shadow-none"
+              >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="text-base font-semibold text-sky-300">{ex.phrase}</div>
+                  <div className="text-base font-semibold text-sky-700 dark:text-sky-300">{ex.phrase}</div>
                   <button
                     type="button"
                     onClick={() => playTtsAudio(ex.exampleEn)}
-                    className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-sky-300 cursor-pointer"
+                    className="p-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-lg text-sky-700 dark:text-sky-300 cursor-pointer"
                   >
                     <Volume2 className="w-4 h-4" />
                   </button>
                 </div>
-                <div className="text-sm text-slate-100 font-medium">{ex.meaningVi}</div>
-                <p className="text-xs text-slate-300">{ex.usageNoteVi}</p>
-                <div className="text-xs text-slate-400 bg-slate-900/70 rounded-lg p-2.5">
-                  Ví dụ: "{ex.exampleEn}"
+                {effectiveLanguageMode === 'bilingual' && (
+                  <>
+                    <div className="text-sm text-slate-900 dark:text-slate-100 font-medium">{ex.meaningVi}</div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">{ex.usageNoteVi}</p>
+                  </>
+                )}
+                <div className="text-xs text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-transparent rounded-lg p-2.5">
+                  Example: "{ex.exampleEn}"
                 </div>
               </div>
             ))}
@@ -920,7 +999,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
             <button
               type="button"
               onClick={() => setStep('dialogue')}
-              className="px-5 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm rounded-lg inline-flex items-center gap-2 cursor-pointer"
+              className="px-5 py-2.5 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-sm rounded-lg inline-flex items-center gap-2 cursor-pointer"
             >
               Bước 4: Nghe hội thoại mẫu
               <ArrowRight className="w-4 h-4" />
@@ -931,19 +1010,19 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
 
       {/* Step 4: Listen to Dialogue */}
       {step === 'dialogue' && (
-        <div className="bg-[#1E293B] border border-slate-700/80 rounded-xl p-6 space-y-4">
+        <div className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-6 space-y-4 shadow-sm dark:shadow-none">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="text-sm font-semibold text-slate-100">
+              <div className="text-sm font-semibold text-[#243658] dark:text-slate-100">
                 Listen to Dialogue — Hội thoại thực chiến ({activeLesson.dialogue.length} câu · {activeLesson.level})
               </div>
-              <div className="text-xs text-slate-400 mt-0.5">
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Hai vai trò đọc xen kẽ Nam/Nữ · Bấm vào từ bất kỳ để tra từ điển
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1 p-0.5 bg-slate-900 border border-slate-700 rounded-lg text-xs">
+              <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs">
                 {(['US', 'UK'] as const).map((acc) => (
                   <button
                     key={acc}
@@ -952,8 +1031,10 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                       setVoiceAccent(acc);
                       setVoicePreferences({ accent: acc });
                     }}
-                    className={`px-2.5 py-1 rounded cursor-pointer font-mono ${
-                      voiceAccent === acc ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300'
+                    className={`px-2.5 py-1 rounded cursor-pointer font-mono transition-colors ${
+                      voiceAccent === acc
+                        ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300'
                     }`}
                   >
                     {acc}
@@ -966,8 +1047,8 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 onClick={handleTogglePlayDialogueAll}
                 className={`px-3.5 py-2 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer ${
                   playingDialogueAll
-                    ? 'bg-rose-500 hover:bg-rose-400 text-white'
-                    : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                    ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                    : 'bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950'
                 }`}
               >
                 {playingDialogueAll ? <Pause className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -984,26 +1065,30 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                   key={idx}
                   className={`rounded-xl p-4 border flex items-start justify-between gap-3 transition-colors ${
                     isPlayingThis
-                      ? 'bg-sky-500/15 border-sky-400/70'
-                      : 'bg-slate-900/70 border-slate-800'
+                      ? 'bg-sky-50 border-sky-400 dark:bg-sky-500/15 dark:border-sky-400/70'
+                      : 'bg-slate-50 border-slate-200 dark:bg-slate-900/70 dark:border-slate-800'
                   }`}
                 >
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-sky-300">
-                      <span className="font-mono text-slate-400">#{idx + 1}</span>
+                    <div className="flex items-center gap-2 text-xs font-semibold text-sky-700 dark:text-sky-300">
+                      <span className="font-mono text-slate-500 dark:text-slate-400">#{idx + 1}</span>
                       <span>{line.speaker}</span>
                       {line.focusPhoneme && (
-                        <span className="text-[11px] font-normal text-amber-300/90">· {line.focusPhoneme}</span>
+                        <span className="text-[11px] font-normal text-amber-700 dark:text-amber-300/90">
+                          · {line.focusPhoneme}
+                        </span>
                       )}
                     </div>
                     <ClickableTranscript
                       text={line.en}
                       isPlaying={isPlayingThis}
                       onWordClick={onLookupWord}
-                      className="text-base font-medium text-slate-100"
+                      className="text-base font-medium text-slate-900 dark:text-slate-100"
                     />
-                    <div className="text-xs font-mono text-slate-400">{line.ipa}</div>
-                    <div className="text-xs text-slate-300">{line.vi}</div>
+                    <div className="text-xs font-mono text-slate-500 dark:text-slate-400">{line.ipa}</div>
+                    {effectiveLanguageMode === 'bilingual' && (
+                      <div className="text-xs text-slate-600 dark:text-slate-300">{line.vi}</div>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -1014,7 +1099,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                         gender: idx % 2 === 0 ? 'female' : 'male',
                       });
                     }}
-                    className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-sky-300 shrink-0 cursor-pointer"
+                    className="p-2 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-transparent rounded-lg text-sky-700 dark:text-sky-300 shrink-0 cursor-pointer"
                     title="Nghe câu này"
                   >
                     <Volume2 className="w-4 h-4" />
@@ -1030,7 +1115,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 stopDialoguePlayback();
                 setStep('quiz');
               }}
-              className="px-5 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm rounded-lg inline-flex items-center gap-2 cursor-pointer"
+              className="px-5 py-2.5 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-sm rounded-lg inline-flex items-center gap-2 cursor-pointer"
             >
               Bước 5: Làm Practice Quiz (Cần đạt ≥ 70%)
               <ArrowRight className="w-4 h-4" />
@@ -1041,15 +1126,15 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
 
       {/* Step 5: Practice Quiz */}
       {step === 'quiz' && (
-        <div className="bg-[#1E293B] border border-slate-700/80 rounded-xl p-6 space-y-5">
-          <div className="text-sm font-semibold text-slate-100">
+        <div className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 shadow-sm dark:shadow-none rounded-xl p-6 space-y-5">
+          <div className="text-sm font-semibold text-[#243658] dark:text-slate-100">
             Practice Quiz — Đạt ≥ 70% để mở khóa phần Thực hành nói
           </div>
           <div className="space-y-4">
             {activeLesson.quiz.map((q, idx) => (
-              <div key={idx} className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-2.5">
-                <div className="text-sm font-medium text-slate-100">{q.questionVi}</div>
-                <div className="text-xs text-slate-400">{q.questionEn}</div>
+              <div key={idx} className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
+                <div className="text-sm font-medium text-slate-900 dark:text-slate-100">{q.questionVi}</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">{q.questionEn}</div>
                 <div className="space-y-2 pt-1">
                   {q.choices.map((c, cIdx) => (
                     <button
@@ -1058,8 +1143,8 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                       onClick={() => setQuizAnswers((prev) => ({ ...prev, [idx]: cIdx }))}
                       className={`w-full text-left px-3.5 py-2.5 rounded-lg border text-xs transition-colors cursor-pointer ${
                         quizAnswers[idx] === cIdx
-                          ? 'bg-sky-500/20 border-sky-400 text-sky-100 font-medium'
-                          : 'bg-slate-900 border-slate-700 text-slate-300'
+                          ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-500 dark:border-sky-400 text-[#243658] dark:text-sky-100 font-semibold'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
                       }`}
                     >
                       {String.fromCharCode(65 + cIdx)}. {c}
@@ -1074,7 +1159,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
               type="button"
               onClick={handleGradeQuiz}
               disabled={Object.keys(quizAnswers).length < activeLesson.quiz.length}
-              className="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm rounded-lg cursor-pointer disabled:opacity-50"
+              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 font-semibold text-sm rounded-lg cursor-pointer disabled:opacity-50"
             >
               Nộp bài kiểm tra
             </button>
@@ -1084,26 +1169,26 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
 
       {/* Gate Branch: Review Mistakes if Quiz < 70% */}
       {step === 'review_mistakes' && (
-        <div className="bg-[#1E293B] border border-amber-500/50 rounded-xl p-6 space-y-5">
+        <div className="bg-white dark:bg-[#1E293B] border border-amber-400/70 dark:border-amber-500/50 shadow-sm dark:shadow-none rounded-xl p-6 space-y-5">
           <div className="flex items-center justify-between">
             <div>
-              <div className="text-xs text-amber-300 font-medium">Chưa đạt ngưỡng 70% — Ôn lại lỗi sai trước khi thử lại</div>
-              <h3 className="text-xl font-semibold text-slate-100">
+              <div className="text-xs text-amber-700 dark:text-amber-300 font-medium">Chưa đạt ngưỡng 70% — Ôn lại lỗi sai trước khi thử lại</div>
+              <h3 className="text-xl font-semibold text-[#243658] dark:text-slate-100">
                 Điểm Quiz: <span className="font-mono">{quizScore}%</span>
               </h3>
             </div>
-            <XCircle className="w-8 h-8 text-amber-400" />
+            <XCircle className="w-8 h-8 text-amber-500 dark:text-amber-400" />
           </div>
 
           <div className="space-y-3">
             {quizMistakeIndices.map((idx) => {
               const q = activeLesson.quiz[idx];
               return (
-                <div key={idx} className="bg-slate-900/70 border border-slate-800 rounded-lg p-4 space-y-1.5 text-xs">
-                  <div className="font-medium text-slate-100">{q.questionVi}</div>
-                  <div className="text-rose-300">Bạn chọn: {q.choices[quizAnswers[idx]] || '(Trống)'}</div>
-                  <div className="text-emerald-300">Đáp án đúng: {q.choices[q.correctIndex]}</div>
-                  <div className="text-slate-300">{q.explanationVi}</div>
+                <div key={idx} className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-1.5 text-xs">
+                  <div className="font-medium text-slate-900 dark:text-slate-100">{q.questionVi}</div>
+                  <div className="text-rose-700 dark:text-rose-300">Bạn chọn: {q.choices[quizAnswers[idx]] || '(Trống)'}</div>
+                  <div className="text-emerald-700 dark:text-emerald-300">Đáp án đúng: {q.choices[q.correctIndex]}</div>
+                  <div className="text-slate-600 dark:text-slate-300">{q.explanationVi}</div>
                 </div>
               );
             })}
@@ -1116,7 +1201,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 setQuizAnswers({});
                 setStep('quiz');
               }}
-              className="px-5 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm rounded-lg cursor-pointer"
+              className="px-5 py-2.5 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-sm rounded-lg cursor-pointer"
             >
               Làm lại Practice Quiz
             </button>
@@ -1127,21 +1212,25 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
       {/* Step 6: Speaking Practice */}
       {step === 'speaking' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          <div className="lg:col-span-7 bg-[#1E293B] border border-slate-700/80 rounded-xl p-6 space-y-5">
-            <div className="flex items-center justify-between text-xs text-slate-400">
+          <div className="lg:col-span-7 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 shadow-sm dark:shadow-none rounded-xl p-6 space-y-5">
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span>Speaking Practice · Câu {speakIdx + 1}/{activeLesson.dialogue.length}</span>
-              <span className="text-emerald-300">Quiz đạt {quizScore ?? 100}%</span>
+              <span className="text-emerald-700 dark:text-emerald-300 font-medium">Quiz đạt {quizScore ?? 100}%</span>
             </div>
 
             {activeLesson.dialogue[speakIdx] && (
-              <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-2">
+              <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2">
                 <ClickableTranscript
                   text={activeLesson.dialogue[speakIdx].en}
                   onWordClick={onLookupWord}
-                  className="text-xl font-medium text-slate-50"
+                  className="text-xl font-medium text-[#243658] dark:text-slate-50"
                 />
-                <div className="text-xs font-mono text-sky-300">{activeLesson.dialogue[speakIdx].ipa}</div>
-                <div className="text-sm text-slate-300">{activeLesson.dialogue[speakIdx].vi}</div>
+                <div className="text-xs font-mono text-sky-700 dark:text-sky-300">{activeLesson.dialogue[speakIdx].ipa}</div>
+                {effectiveLanguageMode === 'bilingual' ? (
+                  <div className="text-sm text-slate-700 dark:text-slate-300">{activeLesson.dialogue[speakIdx].vi}</div>
+                ) : (
+                  <div className="text-xs font-mono text-amber-700 dark:text-amber-300/90">English Only · Đang ẩn nghĩa Việt</div>
+                )}
               </div>
             )}
 
@@ -1149,9 +1238,9 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
               <button
                 type="button"
                 onClick={() => playTtsAudio(activeLesson.dialogue[speakIdx].en)}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-sm rounded-lg inline-flex items-center gap-2 cursor-pointer"
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-100 text-sm rounded-lg inline-flex items-center gap-2 cursor-pointer"
               >
-                <Volume2 className="w-4 h-4 text-sky-400" />
+                <Volume2 className="w-4 h-4 text-sky-600 dark:text-sky-400" />
                 Nghe mẫu
               </button>
               <button
@@ -1159,7 +1248,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 onClick={handleSpeakingRecord}
                 disabled={analyzingSpeak}
                 className={`px-4 py-2 text-sm font-semibold rounded-lg inline-flex items-center gap-2 cursor-pointer ${
-                  isRecording ? 'bg-rose-500 text-white' : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                  isRecording ? 'bg-rose-500 text-white' : 'bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950'
                 }`}
               >
                 {isRecording ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -1169,16 +1258,16 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
             </div>
 
             {isRecording && (
-              <div className="bg-slate-900/80 border border-sky-500/40 rounded-lg px-3.5 py-2.5 text-xs space-y-1">
-                <div className="text-sky-300 font-medium">Đang nhận diện giọng nói:</div>
-                <div className="text-slate-100 min-h-[1.25rem]">
+              <div className="bg-sky-50 dark:bg-slate-900/80 border border-sky-300 dark:border-sky-500/40 rounded-lg px-3.5 py-2.5 text-xs space-y-1">
+                <div className="text-sky-700 dark:text-sky-300 font-medium">Đang nhận diện giọng nói:</div>
+                <div className="text-slate-900 dark:text-slate-100 min-h-[1.25rem]">
                   {liveTranscript || 'Hãy đọc rõ câu tiếng Anh mẫu ở trên...'}
                 </div>
               </div>
             )}
 
             {errorMsg && (
-              <div className="bg-rose-950/40 border border-rose-800/60 rounded-lg p-3 text-xs text-rose-300 space-y-2">
+              <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-lg p-3 text-xs text-rose-700 dark:text-rose-300 space-y-2">
                 <div className="flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{errorMsg}</span>
@@ -1188,7 +1277,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                     <button
                       type="button"
                       onClick={() => gradeSpeakingPayload(lastSpeakPayload)}
-                      className="px-3 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-rose-100 font-medium rounded-lg cursor-pointer"
+                      className="px-3 py-1.5 bg-rose-100 hover:bg-rose-200 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 border border-rose-300 dark:border-rose-400/50 text-rose-800 dark:text-rose-100 font-medium rounded-lg cursor-pointer"
                     >
                       Chấm lại bản thu vừa rồi
                     </button>
@@ -1200,7 +1289,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
               </div>
             )}
 
-            <div className="space-y-3 pt-3 border-t border-slate-800">
+            <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-800">
               <div className="flex flex-wrap gap-1.5">
                 {activeLesson.dialogue.map((_, i) => (
                   <button
@@ -1214,7 +1303,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                       setErrorMsg(null);
                     }}
                     className={`px-2.5 py-1 text-xs font-mono rounded cursor-pointer ${
-                      speakIdx === i ? 'bg-sky-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'
+                      speakIdx === i ? 'bg-[#243658] dark:bg-sky-500 text-white dark:text-slate-950 font-semibold' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                     }`}
                   >
                     #{i + 1}
@@ -1233,7 +1322,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                       setLastSpeakPayload(null);
                       setErrorMsg(null);
                     }}
-                    className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 rounded-lg cursor-pointer disabled:opacity-40"
+                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 rounded-lg cursor-pointer disabled:opacity-40"
                   >
                     ← Câu trước
                   </button>
@@ -1247,7 +1336,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                       setLastSpeakPayload(null);
                       setErrorMsg(null);
                     }}
-                    className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 rounded-lg cursor-pointer disabled:opacity-40"
+                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 rounded-lg cursor-pointer disabled:opacity-40"
                   >
                     Câu tiếp →
                   </button>
@@ -1258,7 +1347,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                     setErrorMsg(null);
                     setStep('roleplay');
                   }}
-                  className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs rounded-lg cursor-pointer"
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 font-semibold text-xs rounded-lg cursor-pointer"
                 >
                   Sang Bước 7: AI Roleplay
                 </button>
@@ -1266,10 +1355,10 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
             </div>
           </div>
 
-          <div className="lg:col-span-5 bg-[#1E293B] border border-slate-700/80 rounded-xl p-6 space-y-3">
-            <div className="text-xs font-medium text-slate-400">Phản hồi phát âm chi tiết</div>
+          <div className="lg:col-span-5 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 shadow-sm dark:shadow-none rounded-xl p-6 space-y-3">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Phản hồi phát âm chi tiết</div>
             {analyzingSpeak ? (
-              <div className="bg-slate-900/70 border border-sky-500/30 rounded-lg p-4 text-xs text-sky-300 flex items-center gap-2.5">
+              <div className="bg-sky-50 dark:bg-slate-900/70 border border-sky-200 dark:border-sky-500/30 rounded-lg p-4 text-xs text-sky-700 dark:text-sky-300 flex items-center gap-2.5">
                 <Sparkles className="w-4 h-4 animate-spin shrink-0" />
                 <span>
                   AI đang nghe và chấm từng âm vị IPA{liveTranscript ? ` ("${liveTranscript}")` : ''}...
@@ -1285,7 +1374,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 onWordLookup={(w) => onLookupWord(w, activeLesson.dialogue[speakIdx].en)}
               />
             ) : (
-              <p className="text-xs text-slate-400 leading-relaxed">
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                 Hãy bấm "Nói theo mẫu" để AI nhận diện giọng nói, kiểm tra từng âm vị IPA (xanh/đỏ) và nghe lại bản thu của bạn.
               </p>
             )}
@@ -1295,17 +1384,17 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
 
       {/* Step 7: AI Roleplay */}
       {step === 'roleplay' && (
-        <div className="bg-[#1E293B] border border-slate-700/80 rounded-xl p-6 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-            <div className="text-xs text-slate-300">
-              Bạn: <strong className="text-sky-300">{activeLesson.userRole}</strong> · AI:{' '}
-              <strong className="text-emerald-300">{activeLesson.aiRole}</strong>
+        <div className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 shadow-sm dark:shadow-none rounded-xl p-6 space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div className="text-xs text-slate-600 dark:text-slate-300">
+              Bạn: <strong className="text-sky-700 dark:text-sky-300">{activeLesson.userRole}</strong> · AI:{' '}
+              <strong className="text-emerald-700 dark:text-emerald-300">{activeLesson.aiRole}</strong>
             </div>
             <button
               type="button"
               onClick={finishLessonRoleplay}
               disabled={evaluatingRoleplay || turns.filter((t) => t.speaker === 'user').length === 0}
-              className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-50"
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-50"
             >
               {evaluatingRoleplay ? 'Đang tổng kết...' : 'Hoàn thành & Tổng kết bài học'}
             </button>
@@ -1317,23 +1406,23 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 <div
                   className={`max-w-[88%] rounded-xl p-3.5 border text-sm space-y-1.5 ${
                     t.speaker === 'user'
-                      ? 'bg-sky-500/15 border-sky-500/40'
-                      : 'bg-slate-900/80 border-slate-700'
+                      ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-200 dark:border-sky-500/40'
+                      : 'bg-slate-50 dark:bg-slate-900/80 border-slate-200 dark:border-slate-700'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-3 text-[11px] text-slate-400">
-                    <span className={t.speaker === 'user' ? 'text-sky-300 font-semibold' : 'text-emerald-300 font-semibold'}>
+                  <div className="flex items-center justify-between gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className={t.speaker === 'user' ? 'text-sky-700 dark:text-sky-300 font-semibold' : 'text-emerald-700 dark:text-emerald-300 font-semibold'}>
                       {t.roleName}
                     </span>
                     <div className="flex items-center gap-2">
                       {typeof t.turnScore === 'number' && (
-                        <span className="font-mono text-amber-300">{t.turnScore}/100</span>
+                        <span className="font-mono text-amber-700 dark:text-amber-300 font-semibold">{t.turnScore}/100</span>
                       )}
                       {t.speaker === 'ai' && (
                         <button
                           type="button"
                           onClick={() => playTtsAudio(t.text, { accent: voiceAccent }).catch(() => {})}
-                          className="text-sky-300 hover:text-sky-200 cursor-pointer"
+                          className="text-sky-600 dark:text-sky-300 hover:text-sky-700 dark:hover:text-sky-200 cursor-pointer"
                           title="Nghe lại câu AI"
                         >
                           <Volume2 className="w-3.5 h-3.5" />
@@ -1341,11 +1430,21 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                       )}
                     </div>
                   </div>
-                  <div className="text-slate-100">{t.text}</div>
-                  {t.translationVi && <div className="text-xs text-slate-400">{t.translationVi}</div>}
-                  {t.coachingVi && <div className="text-xs text-amber-300">{t.coachingVi}</div>}
+                  <div className="text-slate-900 dark:text-slate-100">{t.text}</div>
+                  {effectiveLanguageMode === 'bilingual' && t.translationVi && (
+                    <div className="text-xs text-slate-500 dark:text-slate-400">{t.translationVi}</div>
+                  )}
+                  {t.coachingVi && (
+                    <div className="text-xs text-amber-700 dark:text-amber-300">
+                      {effectiveLanguageMode === 'english_only' ? 'Coach: ' : 'Góp ý: '}
+                      {t.coachingVi}
+                    </div>
+                  )}
                   {t.betterAlternativeEn && (
-                    <div className="text-xs text-emerald-300">Cách nói tự nhiên hơn: "{t.betterAlternativeEn}"</div>
+                    <div className="text-xs text-emerald-700 dark:text-emerald-300">
+                      {effectiveLanguageMode === 'english_only' ? 'More natural: ' : 'Cách nói tự nhiên hơn: '}"
+                      {t.betterAlternativeEn}"
+                    </div>
                   )}
                 </div>
               </div>
@@ -1353,12 +1452,12 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
 
             {pendingRoleplayUserText && (
               <div className="flex flex-col items-end">
-                <div className="max-w-[88%] rounded-xl p-3.5 border bg-sky-500/10 border-sky-500/40 text-sm space-y-1">
-                  <div className="text-[11px] text-sky-300 font-semibold flex items-center gap-1.5">
+                <div className="max-w-[88%] rounded-xl p-3.5 border bg-sky-50 dark:bg-sky-500/10 border-sky-200 dark:border-sky-500/40 text-sm space-y-1">
+                  <div className="text-[11px] text-sky-700 dark:text-sky-300 font-semibold flex items-center gap-1.5">
                     <Sparkles className="w-3 h-3 animate-spin" />
                     <span>{activeLesson.userRole} · Đang xử lý lượt nói...</span>
                   </div>
-                  <div className="text-slate-200">{pendingRoleplayUserText}</div>
+                  <div className="text-slate-800 dark:text-slate-200">{pendingRoleplayUserText}</div>
                 </div>
               </div>
             )}
@@ -1367,16 +1466,16 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
           </div>
 
           {isRecording && (
-            <div className="bg-slate-900/80 border border-sky-500/40 rounded-lg px-3.5 py-2.5 text-xs space-y-1">
-              <div className="text-sky-300 font-medium">Đang thu âm & nhận diện câu nói:</div>
-              <div className="text-slate-100 min-h-[1.25rem]">
+            <div className="bg-sky-50 dark:bg-slate-900/80 border border-sky-300 dark:border-sky-500/40 rounded-lg px-3.5 py-2.5 text-xs space-y-1">
+              <div className="text-sky-700 dark:text-sky-300 font-medium">Đang thu âm & nhận diện câu nói:</div>
+              <div className="text-slate-900 dark:text-slate-100 min-h-[1.25rem]">
                 {liveTranscript || 'Hãy nói câu phản hồi tiếng Anh của bạn...'}
               </div>
             </div>
           )}
 
           {errorMsg && (
-            <div className="bg-rose-950/40 border border-rose-800/60 rounded-lg p-3 text-xs text-rose-300 flex flex-wrap items-center justify-between gap-2">
+            <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-lg p-3 text-xs text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{errorMsg}</span>
@@ -1385,7 +1484,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 <button
                   type="button"
                   onClick={() => sendRoleplayTurn(lastFailedRoleplayPayload)}
-                  className="px-3 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-rose-100 font-medium rounded-lg cursor-pointer shrink-0"
+                  className="px-3 py-1.5 bg-rose-100 hover:bg-rose-200 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 border border-rose-300 dark:border-rose-400/50 text-rose-800 dark:text-rose-100 font-medium rounded-lg cursor-pointer shrink-0"
                 >
                   Gửi lại lượt nói
                 </button>
@@ -1393,13 +1492,13 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
             </div>
           )}
 
-          <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-800">
+          <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
             <button
               type="button"
               onClick={handleRoleplayMic}
               disabled={processingRoleplay}
               className={`px-4 py-2.5 text-sm font-semibold rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 ${
-                isRecording ? 'bg-rose-500 text-white' : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                isRecording ? 'bg-rose-500 text-white' : 'bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950'
               }`}
             >
               {processingRoleplay ? (
@@ -1428,12 +1527,12 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 value={textInput}
                 onChange={(e) => setTextInput(e.target.value)}
                 placeholder="Hoặc gõ câu phản hồi..."
-                className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100"
+                className="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-sky-500 dark:focus:border-sky-400"
               />
               <button
                 type="submit"
                 disabled={processingRoleplay || !textInput.trim()}
-                className="p-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg cursor-pointer disabled:opacity-40"
+                className="p-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-100 rounded-lg cursor-pointer disabled:opacity-40"
               >
                 <Send className="w-4 h-4" />
               </button>
@@ -1444,47 +1543,47 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
 
       {/* Step 8: Lesson Summary & Progress Update */}
       {step === 'summary' && rubric && (
-        <div className="bg-[#1E293B] border border-emerald-500/40 rounded-xl p-6 space-y-5">
+        <div className="bg-white dark:bg-[#1E293B] border border-emerald-400/70 dark:border-emerald-500/40 shadow-sm dark:shadow-none rounded-xl p-6 space-y-5">
           <div className="flex items-center justify-between">
             <div>
-              <div className="text-xs text-emerald-300 font-medium">Đã cập nhật tiến độ & +60 XP</div>
-              <h3 className="text-2xl font-semibold text-slate-50">Tổng kết bài học: {activeLesson.titleVi}</h3>
+              <div className="text-xs text-emerald-700 dark:text-emerald-300 font-medium">Đã cập nhật tiến độ & +60 XP</div>
+              <h3 className="text-2xl font-semibold text-[#243658] dark:text-slate-50">Tổng kết bài học: {activeLesson.titleVi}</h3>
             </div>
-            <Layers className="w-8 h-8 text-emerald-400" />
+            <Layers className="w-8 h-8 text-emerald-600 dark:text-emerald-400" />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-4">
-              <div className="text-xs text-slate-400">Practice Quiz</div>
-              <div className="text-2xl font-semibold font-mono tabular-nums text-sky-300">{quizScore ?? 100}%</div>
+            <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Practice Quiz</div>
+              <div className="text-2xl font-semibold font-mono tabular-nums text-sky-700 dark:text-sky-300">{quizScore ?? 100}%</div>
             </div>
-            <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-4">
-              <div className="text-xs text-slate-400">Speaking Practice</div>
-              <div className="text-2xl font-semibold font-mono tabular-nums text-emerald-300">
+            <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Speaking Practice</div>
+              <div className="text-2xl font-semibold font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
                 {speakingScores.length > 0
                   ? Math.round(speakingScores.reduce((a, b) => a + b, 0) / speakingScores.length)
                   : rubric.pronunciation}
                 %
               </div>
             </div>
-            <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-4">
-              <div className="text-xs text-slate-400">AI Roleplay</div>
-              <div className="text-2xl font-semibold font-mono tabular-nums text-amber-300">
+            <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+              <div className="text-xs text-slate-500 dark:text-slate-400">AI Roleplay</div>
+              <div className="text-2xl font-semibold font-mono tabular-nums text-amber-700 dark:text-amber-300">
                 {rubric.overallScore}/100
               </div>
             </div>
           </div>
 
-          <p className="text-sm text-slate-200 leading-relaxed">{rubric.summaryVi}</p>
+          <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">{rubric.summaryVi}</p>
 
           {rubric.mistakes && rubric.mistakes.length > 0 && (
             <div className="space-y-2">
-              <div className="text-xs font-semibold text-amber-300">Lỗi sai & đề xuất sửa từ hội thoại</div>
+              <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">Lỗi sai & đề xuất sửa từ hội thoại</div>
               {rubric.mistakes.map((m, i) => (
-                <div key={i} className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 text-xs space-y-1">
-                  <div className="text-rose-300">Bạn nói: "{m.userSentence}"</div>
-                  <div className="text-emerald-300">Đề xuất chuẩn: "{m.correctionEn}"</div>
-                  <div className="text-slate-300">{m.explanationVi}</div>
+                <div key={i} className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs space-y-1">
+                  <div className="text-rose-700 dark:text-rose-300">Bạn nói: "{m.userSentence}"</div>
+                  <div className="text-emerald-700 dark:text-emerald-300">Đề xuất chuẩn: "{m.correctionEn}"</div>
+                  <div className="text-slate-600 dark:text-slate-300">{m.explanationVi}</div>
                   <button
                     type="button"
                     onClick={() =>
@@ -1496,7 +1595,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                         category: m.category,
                       })
                     }
-                    className="mt-1 text-sky-300 hover:underline cursor-pointer"
+                    className="mt-1 text-sky-700 dark:text-sky-300 hover:underline cursor-pointer font-medium"
                   >
                     + Lưu lỗi này vào Review
                   </button>
@@ -1509,7 +1608,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
             <button
               type="button"
               onClick={() => setActiveLesson(null)}
-              className="px-5 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm rounded-lg cursor-pointer"
+              className="px-5 py-2.5 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-sm rounded-lg cursor-pointer"
             >
               Quay lại danh sách chủ đề
             </button>

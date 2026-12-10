@@ -1,4 +1,5 @@
 import { TranslationExerciseItem } from '../../types';
+import { TRANSLATION_A2_EXTRA } from './a2Extra';
 
 export const TRANSLATION_A2: TranslationExerciseItem[] = [
   {
@@ -1380,5 +1381,6 @@ export const TRANSLATION_A2: TranslationExerciseItem[] = [
     ],
     "alternativeEn": "Thanks for helping me.",
     "sourceLabel": "Oxford 3000 A2"
-  }
+  },
+  ...TRANSLATION_A2_EXTRA,
 ];

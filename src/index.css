@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-display: "Outfit", system-ui, sans-serif;
@@ -9,9 +10,16 @@
 @layer base {
   html {
     font-family: var(--font-sans);
+    background-color: #F4F7FB;
+    color: #0F172A;
+    letter-spacing: 0.01em;
+    color-scheme: light;
+  }
+
+  html.dark {
     background-color: #0B1120;
     color: #F1F5F9;
-    letter-spacing: 0.01em;
+    color-scheme: dark;
   }
 
   h1, h2, h3, h4 {
@@ -21,6 +29,24 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+.hero-grid-bg {
+  background-color: #F1F6FC;
+  background-image:
+    radial-gradient(circle at 20% 25%, rgba(56, 189, 248, 0.12), transparent 45%),
+    radial-gradient(circle at 80% 15%, rgba(250, 204, 21, 0.12), transparent 40%),
+    radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 24px 24px;
+}
+
+html.dark .hero-grid-bg {
+  background-color: #0B1120;
+  background-image:
+    radial-gradient(circle at 20% 25%, rgba(56, 189, 248, 0.12), transparent 45%),
+    radial-gradient(circle at 80% 15%, rgba(250, 204, 21, 0.08), transparent 40%),
+    radial-gradient(rgba(148, 163, 184, 0.12) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 24px 24px;
 }
 
 @keyframes gentleDrift {

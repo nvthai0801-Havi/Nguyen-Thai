@@ -1,4 +1,5 @@
 import { TranslationExerciseItem } from '../../types';
+import { TRANSLATION_A1_EXTRA } from './a1Extra';
 
 export const TRANSLATION_A1: TranslationExerciseItem[] = [
   {
@@ -1351,4 +1352,5 @@ export const TRANSLATION_A1: TranslationExerciseItem[] = [
       { word: 'this evening', meaningVi: 'tối nay' },
     ],
   },
+  ...TRANSLATION_A1_EXTRA,
 ];

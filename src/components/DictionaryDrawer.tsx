@@ -59,29 +59,31 @@ export const DictionaryDrawer: React.FC<DictionaryDrawerProps> = ({
     result && savedWords.some((w) => w.word.toLowerCase() === result.word.toLowerCase());
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
-      <div className="w-full max-w-md bg-[#0F172A] border-l border-slate-700 h-full flex flex-col">
-        <div className="p-5 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-base font-semibold text-slate-100">
-            <BookOpen className="w-4 h-4 text-sky-400" />
+    <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/50 dark:bg-black/60 backdrop-blur-xs">
+      <div className="w-full max-w-md bg-white dark:bg-[#0F172A] border-l border-slate-200 dark:border-slate-700 h-full flex flex-col shadow-2xl">
+        <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <div className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-slate-100">
+            <BookOpen className="w-4 h-4 text-sky-600 dark:text-sky-400" />
             Từ Điển Nhanh & Sổ Tay Chunk
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+            className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <div className="px-5 pt-4 flex items-center gap-1">
-          <div className="flex items-center gap-1 p-1 bg-[#1E293B] border border-slate-800 rounded-lg w-full">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-lg w-full">
             <button
               type="button"
               onClick={() => setTab('lookup')}
               className={`flex-1 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                tab === 'lookup' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300'
+                tab === 'lookup'
+                  ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                  : 'text-slate-600 dark:text-slate-300'
               }`}
             >
               Tra cứu tức thì
@@ -90,7 +92,9 @@ export const DictionaryDrawer: React.FC<DictionaryDrawerProps> = ({
               type="button"
               onClick={() => setTab('notebook')}
               className={`flex-1 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                tab === 'notebook' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-300'
+                tab === 'notebook'
+                  ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                  : 'text-slate-600 dark:text-slate-300'
               }`}
             >
               Sổ tay đã lưu ({savedWords.length})
@@ -113,33 +117,33 @@ export const DictionaryDrawer: React.FC<DictionaryDrawerProps> = ({
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Nhập từ hoặc cụm từ tiếng Anh..."
-                  className="flex-1 bg-[#1E293B] border border-slate-700 rounded-lg px-3.5 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                  className="flex-1 bg-slate-50 dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700 rounded-lg px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-sky-500 dark:focus:border-sky-400"
                 />
                 <button
                   type="submit"
                   disabled={loading}
-                  className="p-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg cursor-pointer disabled:opacity-50"
+                  className="p-2.5 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 rounded-lg cursor-pointer disabled:opacity-50"
                 >
                   <Search className="w-4 h-4" />
                 </button>
               </form>
 
-              {loading && <div className="text-xs text-sky-300">Đang tra cứu phiên âm và ngữ cảnh...</div>}
-              {errorMsg && <div className="text-xs text-rose-300">{errorMsg}</div>}
+              {loading && <div className="text-xs text-sky-700 dark:text-sky-300">Đang tra cứu phiên âm và ngữ cảnh...</div>}
+              {errorMsg && <div className="text-xs text-rose-600 dark:text-rose-300">{errorMsg}</div>}
 
               {result && !loading && (
-                <div className="bg-[#1E293B] border border-slate-700/80 rounded-xl p-5 space-y-4">
+                <div className="bg-slate-50 dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-5 space-y-4">
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <div className="text-xl font-semibold text-slate-50">{result.word}</div>
-                      <div className="text-xs text-slate-400 mt-0.5">
-                        <span className="font-mono text-sky-300">{result.ipa}</span> · {result.partOfSpeech}
+                      <div className="text-xl font-semibold text-slate-900 dark:text-slate-50">{result.word}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        <span className="font-mono text-sky-700 dark:text-sky-300">{result.ipa}</span> · {result.partOfSpeech}
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => playTtsAudio(result.word)}
-                      className="p-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-sky-300 cursor-pointer"
+                      className="p-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg text-sky-700 dark:text-sky-300 cursor-pointer"
                       title="Nghe phát âm"
                     >
                       <Volume2 className="w-4 h-4" />
@@ -147,22 +151,22 @@ export const DictionaryDrawer: React.FC<DictionaryDrawerProps> = ({
                   </div>
 
                   <div className="space-y-1">
-                    <div className="text-xs text-slate-400">Nghĩa tiếng Việt</div>
-                    <div className="text-sm font-medium text-slate-100">{result.meaningVi}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">Nghĩa tiếng Việt</div>
+                    <div className="text-sm font-medium text-slate-900 dark:text-slate-100">{result.meaningVi}</div>
                   </div>
 
                   <div className="space-y-1">
-                    <div className="text-xs text-slate-400">Lưu ý cách dùng</div>
-                    <p className="text-xs text-slate-300 leading-relaxed">{result.nuanceVi}</p>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">Lưu ý cách dùng</div>
+                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">{result.nuanceVi}</p>
                   </div>
 
                   <div className="space-y-1.5">
-                    <div className="text-xs text-slate-400">Cụm từ đi kèm (Collocations)</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">Cụm từ đi kèm (Collocations)</div>
                     <div className="flex flex-wrap gap-1.5">
                       {result.collocations.map((c) => (
                         <span
                           key={c}
-                          className="text-xs font-mono text-sky-200 bg-slate-900 border border-slate-700 px-2 py-0.5 rounded"
+                          className="text-xs font-mono text-sky-700 dark:text-sky-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2 py-0.5 rounded"
                         >
                           {c}
                         </span>
@@ -170,9 +174,9 @@ export const DictionaryDrawer: React.FC<DictionaryDrawerProps> = ({
                     </div>
                   </div>
 
-                  <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 space-y-1 text-xs">
-                    <div className="text-slate-100 font-medium">"{result.exampleEn}"</div>
-                    <div className="text-slate-400">{result.exampleVi}</div>
+                  <div className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-1 text-xs">
+                    <div className="text-slate-900 dark:text-slate-100 font-medium">"{result.exampleEn}"</div>
+                    <div className="text-slate-500 dark:text-slate-400">{result.exampleVi}</div>
                   </div>
 
                   <button
@@ -188,16 +192,16 @@ export const DictionaryDrawer: React.FC<DictionaryDrawerProps> = ({
                         exampleVi: result.exampleVi,
                       })
                     }
-                    className="w-full px-4 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    className="w-full px-4 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-100 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     {isAlreadySaved ? (
                       <>
-                        <BookmarkCheck className="w-4 h-4 text-emerald-400" />
+                        <BookmarkCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                         Đã có trong sổ tay
                       </>
                     ) : (
                       <>
-                        <BookmarkPlus className="w-4 h-4 text-sky-400" />
+                        <BookmarkPlus className="w-4 h-4 text-sky-600 dark:text-sky-400" />
                         Lưu vào sổ tay ôn tập
                       </>
                     )}
@@ -208,16 +212,16 @@ export const DictionaryDrawer: React.FC<DictionaryDrawerProps> = ({
           ) : (
             <div className="space-y-3">
               {savedWords.length === 0 ? (
-                <div className="text-xs text-slate-400 text-center py-8">
+                <div className="text-xs text-slate-500 dark:text-slate-400 text-center py-8">
                   Sổ tay chưa có từ vựng nào. Hãy tra từ và bấm "Lưu vào sổ tay" hoặc lưu các cụm Chunk từ màn hình chính.
                 </div>
               ) : (
                 savedWords.map((item) => (
-                  <div key={item.id} className="bg-[#1E293B] border border-slate-700/80 rounded-xl p-4 space-y-2">
+                  <div key={item.id} className="bg-slate-50 dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-4 space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="text-sm font-semibold text-slate-100">{item.word}</div>
-                        <div className="text-[11px] font-mono text-sky-300">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">{item.word}</div>
+                        <div className="text-[11px] font-mono text-sky-700 dark:text-sky-300">
                           {item.ipa} {item.partOfSpeech ? `· ${item.partOfSpeech}` : ''}
                         </div>
                       </div>
@@ -225,21 +229,21 @@ export const DictionaryDrawer: React.FC<DictionaryDrawerProps> = ({
                         <button
                           type="button"
                           onClick={() => playTtsAudio(item.word)}
-                          className="p-1.5 text-slate-400 hover:text-sky-300 cursor-pointer"
+                          className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 cursor-pointer"
                         >
                           <Volume2 className="w-4 h-4" />
                         </button>
                         <button
                           type="button"
                           onClick={() => onDeleteWord(item.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-400 cursor-pointer"
+                          className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
                     </div>
-                    <div className="text-xs text-slate-200">{item.meaningVi}</div>
-                    {item.exampleEn && <div className="text-[11px] text-slate-400">"{item.exampleEn}"</div>}
+                    <div className="text-xs text-slate-700 dark:text-slate-200">{item.meaningVi}</div>
+                    {item.exampleEn && <div className="text-[11px] text-slate-500 dark:text-slate-400">"{item.exampleEn}"</div>}
                   </div>
                 ))
               )}

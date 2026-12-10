@@ -1,4 +1,5 @@
 import { TranslationExerciseItem } from '../../types';
+import { TRANSLATION_B1_EXTRA } from './b1Extra';
 
 export const TRANSLATION_B1: TranslationExerciseItem[] = [
   {
@@ -1620,5 +1621,6 @@ export const TRANSLATION_B1: TranslationExerciseItem[] = [
     ],
     "alternativeEn": "Which vegetarian option would you recommend?",
     "sourceLabel": "VOA Practical English"
-  }
+  },
+  ...TRANSLATION_B1_EXTRA,
 ];

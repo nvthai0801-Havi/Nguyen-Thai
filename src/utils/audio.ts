@@ -21,6 +21,47 @@ export function formatTimeDisplay(seconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+export function playCompletionChime(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtxCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtxCtor) return;
+    const ctx = new AudioCtxCtor();
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+
+    const now = ctx.currentTime;
+    const playTone = (freq: number, startOffset: number, duration: number, peakGain: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + startOffset);
+      gain.gain.setValueAtTime(0.0001, now + startOffset);
+      gain.gain.exponentialRampToValueAtTime(peakGain, now + startOffset + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + startOffset);
+      osc.stop(now + startOffset + duration + 0.02);
+    };
+
+    // Crisp two-note "ting!" chime (C6 -> G6)
+    playTone(1046.5, 0, 0.18, 0.16);
+    playTone(1567.98, 0.08, 0.34, 0.14);
+
+    window.setTimeout(() => {
+      if (ctx.state !== 'closed') {
+        ctx.close().catch(() => {});
+      }
+    }, 650);
+  } catch {
+    // Ignore audio context restriction errors
+  }
+}
+
 export async function apiPost<T>(url: string, body: unknown): Promise<T> {
   const res = await fetch(url, {
     method: 'POST',
@@ -69,6 +110,33 @@ export function stopActiveAudio() {
     activeAudioResolve = null;
     resolve();
   }
+}
+
+export function pauseActiveAudio(): 'audio' | 'none' {
+  if (activeAudioEl && !activeAudioEl.paused && !activeAudioEl.ended) {
+    try {
+      activeAudioEl.pause();
+      return 'audio';
+    } catch {
+      return 'none';
+    }
+  }
+  return 'none';
+}
+
+export async function resumeActiveAudio(playbackRate?: number): Promise<boolean> {
+  if (activeAudioEl && activeAudioEl.paused && !activeAudioEl.ended) {
+    try {
+      if (typeof playbackRate === 'number') {
+        activeAudioEl.playbackRate = playbackRate;
+      }
+      await activeAudioEl.play();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 const VOICE_PREFS_KEY = 'suaspeak_voice_prefs';

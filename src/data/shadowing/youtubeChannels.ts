@@ -1,5 +1,5 @@
 import { CefrLevel, MediaSubtitleLine, ShadowingLessonData } from '../../types';
-import { CATEGORY_IMAGES, CategoryIdKey } from '../mediaImages';
+import { CategoryIdKey, getYoutubeThumbnail } from '../mediaImages';
 
 export interface CuratedYoutubeChannel {
   id: string;
@@ -164,7 +164,7 @@ function makeYoutubeLesson(params: {
     categoryId: params.categoryId,
     categoryTitleVi: params.categoryTitleVi,
     descriptionVi: params.descriptionVi,
-    imageUrl: CATEGORY_IMAGES[params.categoryId],
+    imageUrl: getYoutubeThumbnail(params.videoId),
     channelName: params.channelName,
     channelHandle: params.channelHandle,
     channelUrl: params.channelUrl,
