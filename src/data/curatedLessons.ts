@@ -8,6 +8,7 @@ import {
   StructuredLessonData,
 } from '../types';
 import { CURATED_STRUCTURED_LESSONS } from './curriculum';
+import { ALL_STANDARD_TOPIC_LESSONS, materializeStructuredLesson } from './lessons';
 import { PRESET_SCENARIOS } from './presets';
 
 const TOPIC_TO_SCENARIO_ID: Record<string, string> = {
@@ -184,7 +185,15 @@ export function getCuratedStructuredLesson(
 ): StructuredLessonData | null {
   const handCrafted = CURATED_STRUCTURED_LESSONS[topic.id];
   if (handCrafted && handCrafted.level === requestedLevel) {
-    return handCrafted;
+    return {
+      ...handCrafted,
+      lessonKey: `${topic.id}_${requestedLevel}`,
+    };
+  }
+
+  const levelSeed = ALL_STANDARD_TOPIC_LESSONS[topic.id]?.[requestedLevel];
+  if (levelSeed) {
+    return materializeStructuredLesson(topic, requestedLevel, levelSeed);
   }
 
   if (requestedLevel !== topic.defaultLevel) {

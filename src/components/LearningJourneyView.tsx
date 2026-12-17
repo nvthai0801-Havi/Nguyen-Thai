@@ -16,7 +16,7 @@ import {
   Volume2,
   XCircle,
 } from 'lucide-react';
-import { CURATED_STRUCTURED_LESSONS, CURRICULUM_CATEGORIES } from '../data/curriculum';
+import { CURRICULUM_CATEGORIES } from '../data/curriculum';
 import { getCuratedStructuredLesson } from '../data/curatedLessons';
 import { getCategoryBentoStyle } from '../data/mediaImages';
 import {
@@ -212,19 +212,13 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
     }
   };
 
-  const openTopicLesson = async (topic: CurriculumTopic, level = topic.defaultLevel) => {
+  const openTopicLesson = async (topic: CurriculumTopic, level = selectedLevel) => {
     setErrorMsg(null);
     setSelectedLevel(level);
     setLastRetryTarget({ topic, level });
     const cacheKey = `${topic.id}_${level}`;
     if (lessonCacheRef.current[cacheKey]) {
       initLesson(lessonCacheRef.current[cacheKey]);
-      return;
-    }
-    const curated = CURATED_STRUCTURED_LESSONS[topic.id];
-    if (curated && curated.level === level) {
-      lessonCacheRef.current[cacheKey] = curated;
-      initLesson(curated);
       return;
     }
     const curatedFromTopic = getCuratedStructuredLesson(topic, level);
@@ -662,7 +656,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 </div>
               </div>
               <div className="px-3.5 py-2 rounded-xl bg-white/90 dark:bg-slate-900/85 border border-slate-200 dark:border-slate-700 text-xs text-[#243658] dark:text-slate-200 font-mono font-semibold tabular-nums">
-                Đã hoàn thành {lessonProgress.filter((p) => p.categoryId === selectedCategory.id).length}/
+                Đã hoàn thành {new Set(lessonProgress.filter((p) => p.categoryId === selectedCategory.id).map((p) => p.lessonKey.replace(/_(A1|A2|B1|B2|C1)$/, ''))).size}/
                 {selectedCategory.topics.length} chủ đề
               </div>
             </div>
@@ -673,7 +667,9 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
             {CURRICULUM_CATEGORIES.map((cat) => {
               const isPreferred = preferredCategories.includes(cat.id);
-              const doneCount = lessonProgress.filter((p) => p.categoryId === cat.id).length;
+              const doneCount = new Set(
+                lessonProgress.filter((p) => p.categoryId === cat.id).map((p) => p.lessonKey.replace(/_(A1|A2|B1|B2|C1)$/, '')),
+              ).size;
               const bento = getCategoryBentoStyle(cat.id);
               return (
                 <button
@@ -744,7 +740,12 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {selectedCategory.topics.map((topic) => {
-                const completed = lessonProgress.find((p) => p.lessonKey.startsWith(topic.id));
+                const completedAtLevel = lessonProgress.find(
+                  (p) => p.lessonKey === `${topic.id}_${selectedLevel}`,
+                );
+                const completedAny =
+                  completedAtLevel ||
+                  lessonProgress.find((p) => p.lessonKey.replace(/_(A1|A2|B1|B2|C1)$/, '') === topic.id);
                 return (
                   <div
                     key={topic.id}
@@ -753,12 +754,12 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                         <span className="font-mono text-sky-700 dark:text-sky-300 font-semibold">
-                          Gợi ý {topic.defaultLevel}
+                          Gợi ý {topic.defaultLevel} · Chuẩn A1–C1
                         </span>
-                        {completed && (
+                        {completedAny && (
                           <span className="text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1 font-medium">
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            Đã học ({completed.roleplayScore}%)
+                            Đã học ({completedAny.roleplayScore}%)
                           </span>
                         )}
                       </div>
@@ -770,20 +771,20 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                     <div className="flex gap-2">
                       <button
                         type="button"
-                        onClick={() => openTopicLesson(topic, topic.defaultLevel)}
+                        onClick={() => openTopicLesson(topic, selectedLevel)}
                         disabled={loadingLesson}
                         className="flex-1 px-3.5 py-2 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-xs rounded-lg cursor-pointer disabled:opacity-50"
                       >
-                        Học bài chuẩn ({topic.defaultLevel})
+                        Học cấp độ {selectedLevel} ({EXPECTED_DIALOGUE_LINES[selectedLevel]} câu)
                       </button>
                       {selectedLevel !== topic.defaultLevel && (
                         <button
                           type="button"
-                          onClick={() => openTopicLesson(topic, selectedLevel)}
+                          onClick={() => openTopicLesson(topic, topic.defaultLevel)}
                           disabled={loadingLesson}
-                          className="px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-200 text-xs rounded-lg cursor-pointer disabled:opacity-50"
+                          className="px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-200 text-xs font-medium rounded-lg cursor-pointer disabled:opacity-50"
                         >
-                          Bản AI {selectedLevel}
+                          Gợi ý {topic.defaultLevel}
                         </button>
                       )}
                     </div>
@@ -829,6 +830,31 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {(() => {
+            const currentTopic = CURRICULUM_CATEGORIES.flatMap((c) => c.topics).find(
+              (t) => t.id === activeLesson.topicId,
+            );
+            if (!currentTopic) return null;
+            return (
+              <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-lg text-xs shadow-sm dark:shadow-none">
+                {(['A1', 'A2', 'B1', 'B2', 'C1'] as CefrLevel[]).map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => openTopicLesson(currentTopic, lvl)}
+                    className={`px-2 py-1 rounded-md font-mono transition-colors cursor-pointer ${
+                      activeLesson.level === lvl
+                        ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {lvl}
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
+
           <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-lg text-xs shadow-sm dark:shadow-none">
             <Languages className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 ml-1 mr-0.5" />
             <button
