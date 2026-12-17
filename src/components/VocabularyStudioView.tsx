@@ -57,6 +57,7 @@ import {
   getVoicePreferences,
   playCompletionChime,
   playTtsAudio,
+  prefetchTtsClips,
   RecordingSession,
   setVoicePreferences,
   startMicRecording,
@@ -585,6 +586,7 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
       await playTtsAudio(text, {
         accent: voiceAccent,
         gender: voiceGender,
+        expressive: false,
         playbackRate: customRate,
       });
     } catch {
@@ -1194,6 +1196,95 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
       dueWords,
     };
   }, [scopedWordPool, vocabSrsMap, todayKey]);
+
+  // Priority preload: current word, example, collocations, and next upcoming cards/questions
+  useEffect(() => {
+    if (!selectedTopicId) return;
+    const controller = new AbortController();
+    const priorityTexts: string[] = [];
+
+    if (studyMode === 'flashcard' && orderedDeck.length > 0) {
+      if (currentWord) {
+        priorityTexts.push(currentWord.word, currentWord.exampleEn, ...(currentWord.collocations || []).slice(0, 3));
+      }
+      for (let offset = 1; offset <= 5; offset += 1) {
+        const nextItem = orderedDeck[(cardIndex + offset) % orderedDeck.length];
+        if (!nextItem) continue;
+        priorityTexts.push(nextItem.word);
+        if (offset <= 2) {
+          priorityTexts.push(nextItem.exampleEn);
+        }
+      }
+    } else if (studyMode === 'quiz_cloze' && quizSession.length > 0) {
+      if (currentQuiz) {
+        priorityTexts.push(currentQuiz.wordItem.word, currentQuiz.wordItem.exampleEn);
+      }
+      for (let offset = 1; offset <= 6; offset += 1) {
+        const q = quizSession[quizIdx + offset];
+        if (q) priorityTexts.push(q.wordItem.word);
+      }
+    } else if (studyMode === 'ai_usage' && currentWord) {
+      priorityTexts.push(currentWord.word, currentWord.exampleEn);
+      if (aiQuestion?.questionEn) priorityTexts.push(aiQuestion.questionEn);
+      if (usageEvaluation?.correctedEn) priorityTexts.push(usageEvaluation.correctedEn);
+      if (activeSampleText) priorityTexts.push(activeSampleText);
+    } else if (studyMode === 'srs_review') {
+      for (const entry of scopedMissedEntries.slice(0, 8)) {
+        priorityTexts.push(entry.word.word);
+      }
+      for (const d of scopedSrsSummary.dueWords.slice(0, 8)) {
+        priorityTexts.push(d.word.word);
+      }
+    }
+
+    if (priorityTexts.length > 0) {
+      void prefetchTtsClips(priorityTexts, {
+        accent: voiceAccent,
+        gender: voiceGender,
+        expressive: false,
+        allowAi: false,
+        batchSize: 10,
+        signal: controller.signal,
+      });
+    }
+
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    selectedTopicId,
+    studyMode,
+    cardIndex,
+    quizIdx,
+    quizSession.length,
+    currentWord?.id,
+    aiQuestion?.questionEn,
+    usageEvaluation?.correctedEn,
+    activeSampleText,
+    voiceAccent,
+    voiceGender,
+  ]);
+
+  // Background deck warm-up: quietly pre-fetch all words in the active 30-word deck via fast studio dictionary MP3s
+  useEffect(() => {
+    if (!selectedTopicId || orderedDeck.length === 0) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      const allDeckWords = orderedDeck.slice(0, 60).map((w) => w.word);
+      void prefetchTtsClips(allDeckWords, {
+        accent: voiceAccent,
+        gender: voiceGender,
+        expressive: false,
+        allowAi: false,
+        batchSize: 10,
+        signal: controller.signal,
+      });
+    }, 200);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [selectedTopicId, orderedDeck, voiceAccent, voiceGender]);
 
   // Helper to jump from SRS Missed List straight to Flashcard/AI for a specific word
   const jumpToWordPractice = (wordItem: VocabWordItem, mode: VocabStudyMode) => {

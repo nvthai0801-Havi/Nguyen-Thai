@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BookmarkCheck, BookmarkPlus, BookOpen, Search, Trash2, Volume2, X } from 'lucide-react';
 import { DictionaryResult, SavedWordRecord } from '../types';
-import { apiPost, playTtsAudio } from '../utils/audio';
+import { apiPost, playTtsAudio, prefetchTtsClips } from '../utils/audio';
 
 interface DictionaryDrawerProps {
   open: boolean;
@@ -39,6 +39,7 @@ export const DictionaryDrawer: React.FC<DictionaryDrawerProps> = ({
         contextSentence: ctx,
       });
       setResult(res);
+      void prefetchTtsClips([res.word, res.exampleEn].filter(Boolean), { expressive: false });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Không thể tra cứu từ điển.');
     } finally {
@@ -52,6 +53,16 @@ export const DictionaryDrawer: React.FC<DictionaryDrawerProps> = ({
       runLookup(initialQuery, initialContext);
     }
   }, [open, initialQuery, initialContext]);
+
+  useEffect(() => {
+    if (!open || tab !== 'notebook' || savedWords.length === 0) return;
+    const controller = new AbortController();
+    void prefetchTtsClips(
+      savedWords.slice(0, 12).map((w) => w.word),
+      { expressive: false, batchSize: 6, signal: controller.signal },
+    );
+    return () => controller.abort();
+  }, [open, tab, savedWords]);
 
   if (!open) return null;
 
@@ -142,7 +153,7 @@ export const DictionaryDrawer: React.FC<DictionaryDrawerProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => playTtsAudio(result.word)}
+                      onClick={() => playTtsAudio(result.word, { expressive: false })}
                       className="p-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg text-sky-700 dark:text-sky-300 cursor-pointer"
                       title="Nghe phát âm"
                     >
@@ -228,7 +239,7 @@ export const DictionaryDrawer: React.FC<DictionaryDrawerProps> = ({
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => playTtsAudio(item.word)}
+                          onClick={() => playTtsAudio(item.word, { expressive: false })}
                           className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 cursor-pointer"
                         >
                           <Volume2 className="w-4 h-4" />

@@ -77,19 +77,85 @@ export async function apiPost<T>(url: string, body: unknown): Promise<T> {
 
 let activeAudioEl: HTMLAudioElement | null = null;
 let activeAudioResolve: (() => void) | null = null;
-let activeTtsAbort: AbortController | null = null;
+let activePlaybackToken = 0;
 let activeSpeechTimer: ReturnType<typeof setInterval> | null = null;
 let activeKeepAliveTimer: ReturnType<typeof setInterval> | null = null;
 let activeSpeakDelayTimer: ReturnType<typeof setTimeout> | null = null;
 let activeUtterance: SpeechSynthesisUtterance | null = null;
 let lastSpeechCancelMs = 0;
 const ttsCache = new Map<string, string>();
+const ttsInflightMap = new Map<string, Promise<string | null>>();
+
+const TTS_IDB_NAME = 'suaspeak_tts_audio_db';
+const TTS_IDB_STORE = 'clips';
+let ttsIdbPromise: Promise<IDBDatabase | null> | null = null;
+
+function openTtsIdb(): Promise<IDBDatabase | null> {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) {
+    return Promise.resolve(null);
+  }
+  if (ttsIdbPromise) return ttsIdbPromise;
+  ttsIdbPromise = new Promise((resolve) => {
+    try {
+      const req = window.indexedDB.open(TTS_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(TTS_IDB_STORE)) {
+          const store = db.createObjectStore(TTS_IDB_STORE, { keyPath: 'key' });
+          store.createIndex('updatedAt', 'updatedAt', { unique: false });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return ttsIdbPromise;
+}
+
+async function readTtsFromIdb(key: string): Promise<string | null> {
+  const db = await openTtsIdb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(TTS_IDB_STORE, 'readonly');
+      const req = tx.objectStore(TTS_IDB_STORE).get(key);
+      req.onsuccess = () => {
+        const val = req.result as { audioBase64?: string } | undefined;
+        resolve(typeof val?.audioBase64 === 'string' ? val.audioBase64 : null);
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function writeTtsToIdb(key: string, audioBase64: string): Promise<void> {
+  const db = await openTtsIdb();
+  if (!db) return;
+  try {
+    const tx = db.transaction(TTS_IDB_STORE, 'readwrite');
+    tx.objectStore(TTS_IDB_STORE).put({ key, audioBase64, updatedAt: Date.now() });
+  } catch {
+    // Ignore IDB quota/write errors
+  }
+}
+
+function setMemoryTtsCache(key: string, audioBase64: string) {
+  if (ttsCache.has(key)) {
+    ttsCache.delete(key);
+  } else if (ttsCache.size >= 500) {
+    const firstKey = ttsCache.keys().next().value;
+    if (firstKey) ttsCache.delete(firstKey);
+  }
+  ttsCache.set(key, audioBase64);
+  void writeTtsToIdb(key, audioBase64);
+}
 
 export function stopActiveAudio() {
-  if (activeTtsAbort) {
-    activeTtsAbort.abort();
-    activeTtsAbort = null;
-  }
+  activePlaybackToken += 1;
   if (activeSpeakDelayTimer) {
     clearTimeout(activeSpeakDelayTimer);
     activeSpeakDelayTimer = null;
@@ -389,6 +455,196 @@ function speakWithBrowserSpeech(
   });
 }
 
+function resolveTtsParams(
+  text: string,
+  options?: {
+    accent?: VoiceAccent;
+    gender?: VoiceGender;
+    voiceName?: string;
+    style?: string;
+    emotion?: string;
+    expressive?: boolean;
+  },
+) {
+  const defaults = getVoicePreferences();
+  const accent = options?.accent ?? defaults.accent;
+  const gender = options?.gender ?? defaults.gender;
+  const expressive = options?.expressive ?? defaults.expressive;
+  const resolved = getVoiceConfig(accent, gender, expressive);
+  const voiceName = options?.voiceName || resolved.voiceName;
+  const style = options?.style || resolved.style;
+  const emotion = options?.emotion;
+  const language = accent === 'UK' ? 'en-GB' : 'en-US';
+  const cleanText = text.trim();
+  const cacheKey = `${accent}:${gender}:${voiceName}:${expressive ? 'exp' : 'std'}:${style}:${emotion || ''}:${cleanText}`;
+  return { accent, gender, expressive, voiceName, style, emotion, language, cleanText, cacheKey };
+}
+
+async function resolveCachedOrFetchTts(params: ReturnType<typeof resolveTtsParams>): Promise<string | null> {
+  if (!params.cleanText) return null;
+
+  const mem = ttsCache.get(params.cacheKey);
+  if (mem) return mem;
+
+  const idb = await readTtsFromIdb(params.cacheKey);
+  if (idb) {
+    if (ttsCache.size >= 500) {
+      const firstKey = ttsCache.keys().next().value;
+      if (firstKey) ttsCache.delete(firstKey);
+    }
+    ttsCache.set(params.cacheKey, idb);
+    return idb;
+  }
+
+  const inflight = ttsInflightMap.get(params.cacheKey);
+  if (inflight) {
+    return inflight;
+  }
+
+  let fetchPromise: Promise<string | null> | null = null;
+  fetchPromise = (async (): Promise<string | null> => {
+    try {
+      const fetchRes = await fetch('/api/ai/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: params.cleanText,
+          voiceName: params.voiceName,
+          style: params.style,
+          emotion: params.emotion,
+          expressive: params.expressive,
+          language: params.language,
+        }),
+        signal: !params.expressive && typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
+          ? AbortSignal.timeout(4800)
+          : undefined,
+      });
+      const data = await fetchRes.json().catch(() => ({}));
+      if (!fetchRes.ok || data.useBrowserTts || !data.audioBase64) {
+        return null;
+      }
+      const b64 = data.audioBase64 as string;
+      setMemoryTtsCache(params.cacheKey, b64);
+      return b64;
+    } catch {
+      return null;
+    } finally {
+      if (ttsInflightMap.get(params.cacheKey) === fetchPromise) {
+        ttsInflightMap.delete(params.cacheKey);
+      }
+    }
+  })();
+
+  ttsInflightMap.set(params.cacheKey, fetchPromise);
+  return fetchPromise;
+}
+
+export async function prefetchTtsClips(
+  texts: Array<string | { text: string; style?: string }>,
+  options?: {
+    accent?: VoiceAccent;
+    gender?: VoiceGender;
+    expressive?: boolean;
+    allowAi?: boolean;
+    batchSize?: number;
+    signal?: AbortSignal;
+  },
+): Promise<void> {
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.getVoices();
+    } catch {
+      // Ignore voice pre-warm errors
+    }
+  }
+  const seen = new Set<string>();
+  const resolvedList: Array<ReturnType<typeof resolveTtsParams>> = [];
+
+  for (const raw of texts) {
+    const text = typeof raw === 'string' ? raw : raw.text;
+    const style = typeof raw === 'string' ? undefined : raw.style;
+    const clean = text?.trim();
+    if (!clean) continue;
+    const params = resolveTtsParams(clean, {
+      accent: options?.accent,
+      gender: options?.gender,
+      expressive: options?.expressive ?? false,
+      style,
+    });
+    if (seen.has(params.cacheKey)) continue;
+    seen.add(params.cacheKey);
+    resolvedList.push(params);
+  }
+
+  const uncached: Array<ReturnType<typeof resolveTtsParams>> = [];
+  for (const p of resolvedList) {
+    if (options?.signal?.aborted) return;
+    if (ttsCache.has(p.cacheKey) || ttsInflightMap.has(p.cacheKey)) continue;
+    const idb = await readTtsFromIdb(p.cacheKey);
+    if (idb) {
+      if (ttsCache.size >= 500) {
+        const firstKey = ttsCache.keys().next().value;
+        if (firstKey) ttsCache.delete(firstKey);
+      }
+      ttsCache.set(p.cacheKey, idb);
+      continue;
+    }
+    uncached.push(p);
+  }
+
+  const batchSize = Math.max(1, Math.min(10, options?.batchSize ?? 6));
+  for (let i = 0; i < uncached.length; i += batchSize) {
+    if (options?.signal?.aborted) return;
+    const chunk = uncached.slice(i, i + batchSize).filter((p) => !ttsCache.has(p.cacheKey) && !ttsInflightMap.has(p.cacheKey));
+    if (chunk.length === 0) continue;
+
+    const resolvers = new Map<string, (val: string | null) => void>();
+    for (const item of chunk) {
+      const p = new Promise<string | null>((resolve) => {
+        resolvers.set(item.cacheKey, resolve);
+      });
+      ttsInflightMap.set(item.cacheKey, p);
+    }
+
+    try {
+      const resp = await fetch('/api/ai/tts/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          allowAi: options?.allowAi === true,
+          items: chunk.map((c) => ({
+            id: c.cacheKey,
+            text: c.cleanText,
+            voiceName: c.voiceName,
+            style: c.style,
+            emotion: c.emotion,
+            expressive: c.expressive,
+            language: c.language,
+          })),
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      const results = Array.isArray(data.results)
+        ? (data.results as Array<{ id: string; audioBase64: string | null }>)
+        : [];
+      const resultMap = new Map(results.map((r) => [r.id, r.audioBase64]));
+      for (const item of chunk) {
+        const b64 = resultMap.get(item.cacheKey) ?? null;
+        if (b64) {
+          setMemoryTtsCache(item.cacheKey, b64);
+        }
+        resolvers.get(item.cacheKey)?.(b64);
+        ttsInflightMap.delete(item.cacheKey);
+      }
+    } catch {
+      for (const item of chunk) {
+        resolvers.get(item.cacheKey)?.(null);
+        ttsInflightMap.delete(item.cacheKey);
+      }
+    }
+  }
+}
+
 export async function playTtsAudio(
   text: string,
   options?: {
@@ -404,58 +660,19 @@ export async function playTtsAudio(
   },
 ): Promise<void> {
   stopActiveAudio();
-  const defaults = getVoicePreferences();
-  const accent = options?.accent ?? defaults.accent;
-  const gender = options?.gender ?? defaults.gender;
-  const expressive = options?.expressive ?? defaults.expressive;
+  const playbackToken = activePlaybackToken;
   const playbackRate = options?.playbackRate ?? 1.0;
-  const resolved = getVoiceConfig(accent, gender, expressive);
-  const voiceName = options?.voiceName || resolved.voiceName;
-  const style = options?.style || resolved.style;
-  const emotion = options?.emotion;
-  const language = accent === 'UK' ? 'en-GB' : 'en-US';
-  const cacheKey = `${accent}:${gender}:${voiceName}:${expressive ? 'exp' : 'std'}:${style}:${emotion || ''}:${text}`;
+  const params = resolveTtsParams(text, options);
 
-  let audioBase64 = ttsCache.get(cacheKey);
-  let shouldUseBrowserSpeech = false;
-
-  if (!audioBase64) {
-    const controller = new AbortController();
-    activeTtsAbort = controller;
-    try {
-      const fetchRes = await fetch('/api/ai/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, voiceName, style, emotion, expressive, language }),
-        signal: controller.signal,
-      });
-      const data = await fetchRes.json().catch(() => ({}));
-      if (!fetchRes.ok || data.useBrowserTts || !data.audioBase64) {
-        shouldUseBrowserSpeech = true;
-      } else {
-        audioBase64 = data.audioBase64 as string;
-        if (ttsCache.size > 150) {
-          const firstKey = ttsCache.keys().next().value;
-          if (firstKey) ttsCache.delete(firstKey);
-        }
-        ttsCache.set(cacheKey, audioBase64);
-      }
-    } catch {
-      if (controller.signal.aborted) {
-        return;
-      }
-      shouldUseBrowserSpeech = true;
-    } finally {
-      if (activeTtsAbort === controller) {
-        activeTtsAbort = null;
-      }
-    }
+  const audioBase64 = await resolveCachedOrFetchTts(params);
+  if (playbackToken !== activePlaybackToken) {
+    return;
   }
 
-  if (shouldUseBrowserSpeech || !audioBase64) {
+  if (!audioBase64) {
     return speakWithBrowserSpeech(text, {
-      accent,
-      gender,
+      accent: params.accent,
+      gender: params.gender,
       playbackRate,
       onProgress: options?.onProgress,
       onEnd: options?.onEnd,
@@ -463,7 +680,8 @@ export async function playTtsAudio(
   }
 
   return new Promise((resolve, reject) => {
-    const audio = new Audio(`data:audio/wav;base64,${audioBase64}`);
+    const mime = audioBase64.startsWith('UklGR') ? 'audio/wav' : 'audio/mpeg';
+    const audio = new Audio(`data:${mime};base64,${audioBase64}`);
     audio.playbackRate = playbackRate;
     activeAudioEl = audio;
     activeAudioResolve = resolve;
@@ -486,8 +704,8 @@ export async function playTtsAudio(
       if (activeAudioEl === audio) activeAudioEl = null;
       if (activeAudioResolve === resolve) activeAudioResolve = null;
       speakWithBrowserSpeech(text, {
-        accent,
-        gender,
+        accent: params.accent,
+        gender: params.gender,
         playbackRate,
         onProgress: options?.onProgress,
         onEnd: options?.onEnd,
@@ -498,8 +716,8 @@ export async function playTtsAudio(
       if (activeAudioEl === audio) activeAudioEl = null;
       if (activeAudioResolve === resolve) activeAudioResolve = null;
       speakWithBrowserSpeech(text, {
-        accent,
-        gender,
+        accent: params.accent,
+        gender: params.gender,
         playbackRate,
         onProgress: options?.onProgress,
         onEnd: options?.onEnd,

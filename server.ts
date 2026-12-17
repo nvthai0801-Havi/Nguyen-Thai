@@ -1,7 +1,9 @@
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express from 'express';
 import type { Request, Response } from 'express';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -1789,71 +1791,209 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
     }
   });
 
-  // 7. Expressive Gemini Text-to-Speech (gemini-3.8-flash-tts -> WAV base64 via v1beta Interactions API) with fallback & LRU cache
+  // 7. Expressive & Fast Gemini Text-to-Speech + Ultra-Fast Dictionary Audio (~45ms) with Disk + LRU Cache & In-Flight Dedup
   const ttsAudioCache = new Map<string, string>();
-  const ttsRecentCallMs: number[] = [];
-  let ttsCooldownUntilMs = 0;
+  const ttsInflightMap = new Map<string, Promise<string | null>>();
+  const ttsLiteCallMs: number[] = [];
+  const ttsExpCallMs: number[] = [];
+  let ttsLiteCooldownUntilMs = 0;
+  let ttsExpCooldownUntilMs = 0;
+  const ttsDiskCacheDir = path.join(os.tmpdir(), 'suaspeak-tts-cache-v1');
+  try {
+    fs.mkdirSync(ttsDiskCacheDir, { recursive: true });
+  } catch {
+    // Ignore disk cache mkdir errors
+  }
 
-  app.post('/api/ai/tts', async (req: Request, res: Response) => {
+  function getTtsDiskFilePath(cacheKey: string): string {
+    const hash = crypto.createHash('sha1').update(cacheKey).digest('hex');
+    return path.join(ttsDiskCacheDir, `${hash}.b64`);
+  }
+
+  function readTtsCache(cacheKey: string): string | null {
+    const mem = ttsAudioCache.get(cacheKey);
+    if (mem) {
+      ttsAudioCache.delete(cacheKey);
+      ttsAudioCache.set(cacheKey, mem);
+      return mem;
+    }
     try {
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(403).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      const fp = getTtsDiskFilePath(cacheKey);
+      if (fs.existsSync(fp)) {
+        const diskData = fs.readFileSync(fp, 'utf8').trim();
+        if (diskData) {
+          if (ttsAudioCache.size >= 1200) {
+            const oldestKey = ttsAudioCache.keys().next().value;
+            if (oldestKey) ttsAudioCache.delete(oldestKey);
+          }
+          ttsAudioCache.set(cacheKey, diskData);
+          return diskData;
+        }
+      }
+    } catch {
+      // Ignore disk cache read errors
+    }
+    return null;
+  }
+
+  function writeTtsCache(cacheKey: string, base64Audio: string): void {
+    if (ttsAudioCache.size >= 1200) {
+      const oldestKey = ttsAudioCache.keys().next().value;
+      if (oldestKey) ttsAudioCache.delete(oldestKey);
+    }
+    ttsAudioCache.set(cacheKey, base64Audio);
+    try {
+      const fp = getTtsDiskFilePath(cacheKey);
+      fs.writeFile(fp, base64Audio, 'utf8', () => {});
+    } catch {
+      // Ignore disk cache write errors
+    }
+  }
+
+  async function fetchDictionaryAudioBase64(word: string, resolvedLang: 'en-US' | 'en-GB'): Promise<string | null> {
+    const clean = word.trim().toLowerCase();
+    if (!/^[a-z'-]{2,40}$/.test(clean)) return null;
+    const accentTag = resolvedLang === 'en-GB' ? 'gb' : 'us';
+
+    // 1. Oxford/Google Dictionary static studio MP3 (~40ms, 0 API quota)
+    try {
+      const gUrl = `https://ssl.gstatic.com/dictionary/static/sounds/20200429/${encodeURIComponent(clean)}--_${accentTag}_1.mp3`;
+      const gResp = await fetch(gUrl, { signal: AbortSignal.timeout(2200) });
+      if (gResp.ok) {
+        const buf = Buffer.from(await gResp.arrayBuffer());
+        if (buf.length > 400) {
+          return buf.toString('base64');
+        }
+      }
+    } catch {
+      // Fall through to dictionaryapi.dev
+    }
+
+    // 2. Free Dictionary API fallback (~45ms, 0 API quota)
+    try {
+      const dResp = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(clean)}`, {
+        signal: AbortSignal.timeout(2400),
+      });
+      if (dResp.ok) {
+        const entries = (await dResp.json()) as Array<{ phonetics?: Array<{ audio?: string }> }>;
+        const urls = (Array.isArray(entries) ? entries : [])
+          .flatMap((e) => (Array.isArray(e.phonetics) ? e.phonetics : []))
+          .map((p) => (typeof p?.audio === 'string' ? p.audio.trim() : ''))
+          .filter((u) => u.startsWith('http'));
+        const preferred =
+          urls.find((u) => u.toLowerCase().includes(`-${accentTag}.mp3`)) ||
+          urls.find((u) => u.toLowerCase().includes('-us.mp3')) ||
+          urls[0];
+        if (preferred) {
+          const mp3Resp = await fetch(preferred, { signal: AbortSignal.timeout(2400) });
+          if (mp3Resp.ok) {
+            const buf = Buffer.from(await mp3Resp.arrayBuffer());
+            if (buf.length > 400) {
+              return buf.toString('base64');
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore dictionary lookup errors
+    }
+
+    return null;
+  }
+
+  function parseCooldownMs(err: unknown): number {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (msg.includes('per day') || /\d+h\d+m/i.test(msg)) {
+      return 30 * 60 * 1000;
+    }
+    const retryMatch = msg.match(/retry in\s+(\d+(?:\.\d+)?)s/i);
+    return retryMatch ? Math.min(120000, Math.max(10000, Math.ceil(Number(retryMatch[1])) * 1000)) : 20000;
+  }
+
+  async function synthesizeTtsAudio(params: {
+    text: string;
+    voiceName?: string;
+    style?: string;
+    emotion?: string;
+    expressive?: boolean;
+    language?: string;
+    allowAi?: boolean;
+  }): Promise<{ audioBase64: string | null; mimeType?: string; useBrowserTts?: boolean }> {
+    const cleanText = params.text.trim().slice(0, 1400);
+    if (!cleanText) return { audioBase64: null, useBrowserTts: true };
+
+    const resolvedLang = params.language === 'en-GB' ? 'en-GB' : 'en-US';
+    const resolvedVoice = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'].includes(String(params.voiceName))
+      ? String(params.voiceName)
+      : 'Kore';
+    const expressive = params.expressive !== false;
+    const allowAi = params.allowAi !== false;
+    const isSingleVocabWord = /^[a-zA-Z'-]{2,40}$/.test(cleanText);
+    const baseStyle =
+      typeof params.style === 'string' && params.style.trim()
+        ? params.style.trim()
+        : expressive
+          ? 'Warm, engaging, genuinely human native speaker with natural conversational cadence'
+          : 'Clear, natural native English pronunciation, crisp and pleasant';
+    const emotionCue =
+      typeof params.emotion === 'string' && params.emotion.trim() ? `, conveying ${params.emotion.trim()}` : '';
+    const effectiveStyle = !expressive
+      ? `${baseStyle}${emotionCue}`
+      : `${baseStyle}${emotionCue}. Speak like a real human in natural conversation with authentic emotion, organic pauses, warm resonance, and lively intonation—never robotic or flat.`;
+
+    const cacheKey = isSingleVocabWord && !expressive
+      ? `dict:${resolvedLang}:${cleanText.toLowerCase()}`
+      : `${resolvedVoice}:${resolvedLang}:${expressive ? 'exp' : 'std'}:${effectiveStyle}:${cleanText}`;
+    const cached = readTtsCache(cacheKey);
+    if (cached) {
+      return { audioBase64: cached, mimeType: cached.startsWith('UklGR') ? 'audio/wav' : 'audio/mpeg' };
+    }
+
+    const existingInflight = ttsInflightMap.get(cacheKey);
+    if (existingInflight) {
+      const joined = await existingInflight;
+      return joined
+        ? { audioBase64: joined, mimeType: joined.startsWith('UklGR') ? 'audio/wav' : 'audio/mpeg' }
+        : { audioBase64: null, useBrowserTts: true };
+    }
+
+    const runPromise = (async (): Promise<string | null> => {
+      // Fast studio dictionary MP3 path for single English vocabulary words (~45ms, zero AI quota!)
+      if (!expressive && isSingleVocabWord) {
+        const dictB64 = await fetchDictionaryAudioBase64(cleanText, resolvedLang);
+        if (dictB64) {
+          writeTtsCache(cacheKey, dictB64);
+          return dictB64;
+        }
       }
 
-      const {
-        text,
-        voiceName = 'Kore',
-        style,
-        emotion,
-        expressive = true,
-        language = 'en-US',
-      } = req.body ?? {};
-      if (!text || typeof text !== 'string') {
-        return res.status(400).json({ error: 'Thiếu văn bản để đọc.' });
-      }
-      const cleanText = text.trim().slice(0, 1400);
-      if (!cleanText) {
-        return res.status(400).json({ error: 'Thiếu văn bản để đọc.' });
-      }
-
-      const resolvedLang = language === 'en-GB' ? 'en-GB' : 'en-US';
-      const resolvedVoice = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'].includes(String(voiceName))
-        ? String(voiceName)
-        : 'Kore';
-      const baseStyle =
-        typeof style === 'string' && style.trim()
-          ? style.trim()
-          : 'Warm, engaging, genuinely human native speaker with natural conversational cadence';
-      const emotionCue = typeof emotion === 'string' && emotion.trim() ? `, conveying ${emotion.trim()}` : '';
-      const effectiveStyle =
-        expressive === false
-          ? `${baseStyle}${emotionCue}`
-          : `${baseStyle}${emotionCue}. Speak like a real human in natural conversation with authentic emotion, organic pauses, warm resonance, and lively intonation—never robotic or flat.`;
-
-      const cacheKey = `${resolvedVoice}:${resolvedLang}:${expressive ? 'exp' : 'std'}:${effectiveStyle}:${cleanText}`;
-      const cached = ttsAudioCache.get(cacheKey);
-      if (cached) {
-        ttsAudioCache.delete(cacheKey);
-        ttsAudioCache.set(cacheKey, cached);
-        return res.json({ audioBase64: cached, mimeType: 'audio/wav' });
+      if (!allowAi || !process.env.GEMINI_API_KEY) {
+        return null;
       }
 
       const now = Date.now();
-      while (ttsRecentCallMs.length > 0 && now - ttsRecentCallMs[0] > 62000) {
-        ttsRecentCallMs.shift();
+      while (ttsLiteCallMs.length > 0 && now - ttsLiteCallMs[0] > 62000) ttsLiteCallMs.shift();
+      while (ttsExpCallMs.length > 0 && now - ttsExpCallMs[0] > 62000) ttsExpCallMs.shift();
+
+      const candidateModels: string[] = [];
+      if (expressive) {
+        if (now >= ttsExpCooldownUntilMs && ttsExpCallMs.length < 36) candidateModels.push('gemini-3.8-flash-tts');
+        if (now >= ttsLiteCooldownUntilMs && ttsLiteCallMs.length < 60) candidateModels.push('gemini-3.8-flash-lite-tts');
+      } else {
+        if (now >= ttsLiteCooldownUntilMs && ttsLiteCallMs.length < 60) candidateModels.push('gemini-3.8-flash-lite-tts');
+        if (now >= ttsExpCooldownUntilMs && ttsExpCallMs.length < 36) candidateModels.push('gemini-3.8-flash-tts');
       }
 
-      if (now < ttsCooldownUntilMs || ttsRecentCallMs.length >= 24) {
-        return res.json({ audioBase64: null, useBrowserTts: true });
+      if (candidateModels.length === 0) {
+        return null;
       }
 
-      ttsRecentCallMs.push(now);
-
-      const candidateModels = expressive === false ? ['gemini-3.8-flash-lite-tts'] : ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
       let base64Audio: string | undefined;
-      let lastErr: unknown;
-
       for (const ttsModel of candidateModels) {
+        const callStart = Date.now();
+        if (ttsModel === 'gemini-3.8-flash-lite-tts') ttsLiteCallMs.push(callStart);
+        else ttsExpCallMs.push(callStart);
+
         try {
           const interaction = await withTimeout(
             audioAi.interactions.create({
@@ -1881,40 +2021,122 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
               },
               store: false,
             }),
-            20000,
+            ttsModel === 'gemini-3.8-flash-lite-tts' ? 4500 : expressive ? 16000 : 6000,
           );
           base64Audio = interaction.output_audio?.data;
           if (base64Audio) break;
         } catch (err) {
-          lastErr = err;
-          if (!isRetryableAiError(err) && ttsModel === candidateModels[candidateModels.length - 1]) {
+          const msg = err instanceof Error ? err.message : String(err || '');
+          const isTimeoutOrRateLimit = isRetryableAiError(err) || msg.toLowerCase().includes('timeout');
+          if (isTimeoutOrRateLimit) {
+            const cooldownMs = msg.toLowerCase().includes('timeout') ? 5 * 60 * 1000 : parseCooldownMs(err);
+            if (ttsModel === 'gemini-3.8-flash-lite-tts') {
+              ttsLiteCooldownUntilMs = Date.now() + cooldownMs;
+            } else {
+              ttsExpCooldownUntilMs = Date.now() + cooldownMs;
+            }
+          } else if (ttsModel === candidateModels[candidateModels.length - 1]) {
             throw err;
           }
         }
       }
 
       if (!base64Audio) {
-        if (lastErr && isRetryableAiError(lastErr)) {
-          ttsCooldownUntilMs = Date.now() + 15000;
-        }
-        return res.json({ audioBase64: null, useBrowserTts: true });
+        return null;
       }
 
-      if (ttsAudioCache.size >= 300) {
-        const oldestKey = ttsAudioCache.keys().next().value;
-        if (oldestKey) ttsAudioCache.delete(oldestKey);
+      writeTtsCache(cacheKey, base64Audio);
+      return base64Audio;
+    })();
+
+    ttsInflightMap.set(cacheKey, runPromise);
+    try {
+      const audioBase64 = await runPromise;
+      return audioBase64
+        ? { audioBase64, mimeType: audioBase64.startsWith('UklGR') ? 'audio/wav' : 'audio/mpeg' }
+        : { audioBase64: null, useBrowserTts: true };
+    } finally {
+      if (ttsInflightMap.get(cacheKey) === runPromise) {
+        ttsInflightMap.delete(cacheKey);
       }
-      ttsAudioCache.set(cacheKey, base64Audio);
-      return res.json({ audioBase64: base64Audio, mimeType: 'audio/wav' });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err || '');
-      const retryMatch = msg.match(/retry in\s+(\d+(?:\.\d+)?)s/i);
-      const retrySec = retryMatch ? Math.min(60, Math.max(8, Math.ceil(Number(retryMatch[1])))) : 20;
-      if (isRetryableAiError(err)) {
-        ttsCooldownUntilMs = Date.now() + retrySec * 1000;
+    }
+  }
+
+  app.post('/api/ai/tts', async (req: Request, res: Response) => {
+    try {
+      const { text, voiceName = 'Kore', style, emotion, expressive = true, language = 'en-US' } = req.body ?? {};
+      if (!text || typeof text !== 'string' || !text.trim()) {
+        return res.status(400).json({ error: 'Thiếu văn bản để đọc.' });
+      }
+
+      const result = await synthesizeTtsAudio({ text, voiceName, style, emotion, expressive, language, allowAi: true });
+      if (!result.audioBase64) {
         return res.json({ audioBase64: null, useBrowserTts: true });
       }
+      return res.json({ audioBase64: result.audioBase64, mimeType: result.mimeType || 'audio/wav' });
+    } catch (err) {
       sendAiError(res, err, 'Lỗi tạo giọng đọc mẫu.');
+    }
+  });
+
+  app.post('/api/ai/tts/batch', async (req: Request, res: Response) => {
+    try {
+      const allowAi = req.body?.allowAi === true;
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      const items = rawItems
+        .filter((it: unknown): it is {
+          id?: string;
+          text: string;
+          voiceName?: string;
+          style?: string;
+          emotion?: string;
+          expressive?: boolean;
+          language?: string;
+        } => Boolean(it && typeof it === 'object' && typeof (it as { text?: unknown }).text === 'string' && (it as { text: string }).text.trim()))
+        .slice(0, 12);
+
+      if (items.length === 0) {
+        return res.json({ results: [] });
+      }
+
+      const results: Array<{ id: string; text: string; audioBase64: string | null }> = new Array(items.length);
+      let cursor = 0;
+      const concurrency = Math.min(6, items.length);
+
+      const workers = Array.from({ length: concurrency }, async () => {
+        while (cursor < items.length) {
+          const idx = cursor;
+          cursor += 1;
+          const item = items[idx];
+          try {
+            const synth = await synthesizeTtsAudio({
+              text: item.text,
+              voiceName: item.voiceName,
+              style: item.style,
+              emotion: item.emotion,
+              expressive: item.expressive ?? false,
+              language: item.language,
+              allowAi,
+            });
+            results[idx] = {
+              id: typeof item.id === 'string' ? item.id : item.text,
+              text: item.text,
+              audioBase64: synth.audioBase64,
+            };
+          } catch {
+            results[idx] = {
+              id: typeof item.id === 'string' ? item.id : item.text,
+              text: item.text,
+              audioBase64: null,
+            };
+          }
+        }
+      });
+
+      await Promise.all(workers);
+      return res.json({ results });
+    } catch (err) {
+      sendAiError(res, err, 'Lỗi chuẩn bị sẵn giọng đọc.');
     }
   });
 
