@@ -192,6 +192,7 @@ export const HomeStudioView: React.FC<HomeStudioViewProps> = ({
   const [editingProfile, setEditingProfile] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileSavedMsg, setProfileSavedMsg] = useState<string | null>(null);
+  const [profileErrorMsg, setProfileErrorMsg] = useState<string | null>(null);
   const [draftName, setDraftName] = useState(
     userProfile?.displayName || authUser?.displayName || 'Người học SuaSpeak',
   );
@@ -214,6 +215,7 @@ export const HomeStudioView: React.FC<HomeStudioViewProps> = ({
     e.preventDefault();
     setSavingProfile(true);
     setProfileSavedMsg(null);
+    setProfileErrorMsg(null);
     try {
       await onUpdateProfile({
         displayName: draftName,
@@ -223,6 +225,10 @@ export const HomeStudioView: React.FC<HomeStudioViewProps> = ({
       });
       setEditingProfile(false);
       setProfileSavedMsg('Đã cập nhật thông tin người dùng.');
+    } catch (err) {
+      setProfileErrorMsg(
+        err instanceof Error ? err.message : 'Không thể lưu thông tin người dùng. Vui lòng thử lại.',
+      );
     } finally {
       setSavingProfile(false);
     }
@@ -679,6 +685,7 @@ export const HomeStudioView: React.FC<HomeStudioViewProps> = ({
               onClick={() => {
                 setEditingProfile((v) => !v);
                 setProfileSavedMsg(null);
+                setProfileErrorMsg(null);
               }}
               className="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-100 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
             >
@@ -721,6 +728,13 @@ export const HomeStudioView: React.FC<HomeStudioViewProps> = ({
           <div className="text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5" />
             <span>{profileSavedMsg}</span>
+          </div>
+        )}
+
+        {profileErrorMsg && (
+          <div className="text-xs text-rose-600 dark:text-rose-300 flex items-center gap-1.5">
+            <AlertCircle className="w-3.5 h-3.5" />
+            <span>{profileErrorMsg}</span>
           </div>
         )}
 

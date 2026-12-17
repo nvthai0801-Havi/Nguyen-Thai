@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Award,
@@ -12,7 +12,13 @@ import {
 } from 'lucide-react';
 import { CURRICULUM_CATEGORIES, PLACEMENT_QUESTIONS } from '../data/curriculum';
 import { CefrLevel } from '../types';
-import { apiPost, playTtsAudio, RecordingSession, startMicRecording } from '../utils/audio';
+import {
+  apiPost,
+  cancelActiveMicRecording,
+  playTtsAudio,
+  RecordingSession,
+  startMicRecording,
+} from '../utils/audio';
 import { WaveformMeter } from './WaveformMeter';
 
 interface OnboardingPlacementModalProps {
@@ -177,7 +183,18 @@ export const OnboardingPlacementModal: React.FC<OnboardingPlacementModalProps> =
   const recommendedTopic =
     recommendedCatObj.topics.find((t) => t.defaultLevel === estimatedLevel) || recommendedCatObj.topics[0];
 
+  useEffect(() => {
+    if (!open) {
+      cancelActiveMicRecording();
+      setIsRecording(false);
+    }
+    return () => {
+      cancelActiveMicRecording();
+    };
+  }, [open]);
+
   const handleFinishOnboarding = async () => {
+    setErrorMsg(null);
     setSaving(true);
     try {
       await onComplete({
@@ -189,6 +206,10 @@ export const OnboardingPlacementModal: React.FC<OnboardingPlacementModalProps> =
         recommendedTopicId: recommendedTopic.id,
       });
       onClose();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Không thể lưu lộ trình học. Vui lòng thử lại.',
+      );
     } finally {
       setSaving(false);
     }
@@ -548,6 +569,8 @@ export const OnboardingPlacementModal: React.FC<OnboardingPlacementModalProps> =
                   <span>Bài học đầu tiên đề xuất: {recommendedTopic.titleVi} ({estimatedLevel})</span>
                 </div>
               </div>
+
+              {errorMsg && <div className="text-xs text-rose-600 dark:text-rose-300">{errorMsg}</div>}
             </div>
           )}
         </div>

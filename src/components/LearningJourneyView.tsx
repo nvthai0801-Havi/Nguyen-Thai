@@ -411,6 +411,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
         betterAlternativeEn: string;
         aiReplyEn: string;
         aiReplyVi: string;
+        aiVoiceStyle?: string;
       }>('/api/ai/roleplay/turn', {
         scenarioTitle: activeLesson.titleEn,
         level: activeLesson.level,
@@ -440,12 +441,17 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
           roleName: activeLesson.aiRole,
           text: res.aiReplyEn,
           translationVi: res.aiReplyVi,
+          voiceStyle: res.aiVoiceStyle,
         },
       ]);
       setTextInput('');
       setPendingRoleplayUserText(null);
       setLiveTranscript('');
-      playTtsAudio(res.aiReplyEn, { accent: voiceAccent }).catch(() => {});
+      playTtsAudio(res.aiReplyEn, {
+        accent: voiceAccent,
+        style: res.aiVoiceStyle,
+        expressive: true,
+      }).catch(() => {});
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Lỗi xử lý hội thoại.';
       setErrorMsg(msg);

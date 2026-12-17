@@ -126,6 +126,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
   const [regeneratingLevel, setRegeneratingLevel] = useState(false);
   const [voiceAccent, setVoiceAccent] = useState<VoiceAccent>(initialVoicePrefs.accent);
   const [aiVoiceGender, setAiVoiceGender] = useState<VoiceGender>(initialVoicePrefs.gender);
+  const [voiceExpressive, setVoiceExpressive] = useState<boolean>(initialVoicePrefs.expressive);
   const [shadowVoiceMode, setShadowVoiceMode] = useState<'auto' | VoiceGender>('auto');
 
   // AI Scenario Generator State
@@ -157,13 +158,16 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
     };
   }, [recordedAudioUrl]);
   const [stage1RightTab, setStage1RightTab] = useState<'study' | 'feedback'>('study');
-  const [stage2RightTab, setStage2RightTab] = useState<'study' | 'guide'>('study');
+  const [stage2RightTab, setStage2RightTab] = useState<'study' | 'dialogue' | 'guide'>('study');
   const [extraGuides, setExtraGuides] = useState<
     Record<string, { studyVocabulary: ScenarioStudyVocab[]; studyPhrases: ScenarioStudyPhrase[] }>
   >({});
   const [loadingGuide, setLoadingGuide] = useState(false);
 
-  // Stage 2: Roleplay State
+  // Stage 2: Roleplay State (2A: Dialogue Content Q&A -> 2B: Open AI Roleplay)
+  const [roleplayPhase, setRoleplayPhase] = useState<'dialogue_qa' | 'free_roleplay'>('dialogue_qa');
+  const [loadingDialogueOpener, setLoadingDialogueOpener] = useState(false);
+  const [dialogueQaReadyForNext, setDialogueQaReadyForNext] = useState(false);
   const [turns, setTurns] = useState<RoleplayTurn[]>([]);
   const [textReply, setTextReply] = useState('');
   const [suggestedHint, setSuggestedHint] = useState('');
@@ -219,17 +223,13 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
     setStage2RightTab('study');
     setRolesSwapped(false);
     setRoleplayLevel(scenario.level);
+    setRoleplayPhase('dialogue_qa');
+    setDialogueQaReadyForNext(false);
+    setLoadingDialogueOpener(false);
     setLineIdx(0);
     setPronFeedback(null);
     setCompletedLineIndices([]);
-    setTurns([
-      {
-        speaker: 'ai',
-        roleName: scenario.aiRole,
-        text: scenario.openingAiLine,
-        translationVi: scenario.openingAiLineVi,
-      },
-    ]);
+    setTurns([]);
     setSuggestedHint('');
     setRubric(null);
     setSavedMistakeKeys({});
@@ -286,26 +286,118 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
     }
   };
 
+  const startDialogueQaOpener = async (
+    scenario: ScenarioItem,
+    userRoleName: string,
+    aiRoleName: string,
+    resetExistingTurns = true,
+  ) => {
+    setLoadingDialogueOpener(true);
+    setErrorMsg(null);
+    try {
+      const opener = await apiPost<{
+        aiReplyEn: string;
+        aiReplyVi: string;
+        suggestedUserHintEn: string;
+        aiVoiceStyle?: string;
+      }>('/api/ai/roleplay/dialogue-opener', {
+        scenarioTitle: scenario.title,
+        level: roleplayLevel,
+        userRole: userRoleName,
+        aiRole: aiRoleName,
+        languageMode,
+        sampleDialogue: (scenario.shadowingLines || []).map((l) => ({
+          speaker: l.speaker,
+          en: l.en,
+          vi: l.vi,
+        })),
+      });
+
+      const openerTurn: RoleplayTurn = {
+        speaker: 'ai',
+        roleName: aiRoleName,
+        text: opener.aiReplyEn,
+        translationVi: opener.aiReplyVi,
+        phase: 'dialogue_qa',
+        voiceStyle: opener.aiVoiceStyle,
+      };
+      setTurns((prev) => (resetExistingTurns ? [openerTurn] : [...prev, openerTurn]));
+      setSuggestedHint(opener.suggestedUserHintEn || '');
+      playTtsAudio(opener.aiReplyEn, {
+        accent: voiceAccent,
+        gender: aiVoiceGender,
+        style: opener.aiVoiceStyle,
+        expressive: voiceExpressive,
+      }).catch(() => {});
+    } catch {
+      const firstLine = scenario.shadowingLines?.[0]?.en;
+      const fallbackEn = firstLine
+        ? `Thinking back to what we just went over ("${firstLine}"), what stood out to you most or would you like to ask me about it?`
+        : `Before we improvise freely, what stood out to you most from the sample dialogue? Feel free to ask me any question about it!`;
+      const fallbackVi =
+        'Nhắc lại đoạn hội thoại mẫu vừa rồi, điều gì làm bạn chú ý nhất hoặc bạn muốn hỏi thêm mình chi tiết nào không?';
+      const fallbackStyle = 'Warm, friendly, genuinely curious conversational tone';
+      const fallbackTurn: RoleplayTurn = {
+        speaker: 'ai',
+        roleName: aiRoleName,
+        text: fallbackEn,
+        translationVi: fallbackVi,
+        phase: 'dialogue_qa',
+        voiceStyle: fallbackStyle,
+      };
+      setTurns((prev) => (resetExistingTurns ? [fallbackTurn] : [...prev, fallbackTurn]));
+      setSuggestedHint('Could you clarify why we decided to do that in the dialogue?');
+      playTtsAudio(fallbackEn, {
+        accent: voiceAccent,
+        gender: aiVoiceGender,
+        style: fallbackStyle,
+        expressive: voiceExpressive,
+      }).catch(() => {});
+    } finally {
+      setLoadingDialogueOpener(false);
+    }
+  };
+
   const handleSwapRoles = () => {
     if (!activeScenario) return;
     const nextSwapped = !rolesSwapped;
     setRolesSwapped(nextSwapped);
+    const nextUserRole = nextSwapped ? activeScenario.aiRole : activeScenario.userRole;
     const nextAiRole = nextSwapped ? activeScenario.userRole : activeScenario.aiRole;
-    const openingText = nextSwapped
-      ? `Hello! Let's get started — please go ahead whenever you're ready.`
-      : activeScenario.openingAiLine;
-    const openingVi = nextSwapped
-      ? 'Xin chào! Chúng ta bắt đầu nhé — bạn cứ mở lời trước khi sẵn sàng.'
-      : activeScenario.openingAiLineVi;
-    setTurns([
-      {
-        speaker: 'ai',
-        roleName: nextAiRole,
-        text: openingText,
-        translationVi: openingVi,
-      },
-    ]);
+    setDialogueQaReadyForNext(false);
     setSuggestedHint('');
+
+    if (stage === 'roleplay') {
+      if (roleplayPhase === 'dialogue_qa') {
+        startDialogueQaOpener(activeScenario, nextUserRole, nextAiRole, true);
+      } else {
+        const openingText = nextSwapped
+          ? `Hello! Let's get started — please go ahead whenever you're ready.`
+          : activeScenario.openingAiLine;
+        const openingVi = nextSwapped
+          ? 'Xin chào! Chúng ta bắt đầu nhé — bạn cứ mở lời trước khi sẵn sàng.'
+          : activeScenario.openingAiLineVi;
+        const voiceStyle = 'Warm, welcoming, natural conversational opening';
+        setTurns([
+          {
+            speaker: 'ai',
+            roleName: nextAiRole,
+            text: openingText,
+            translationVi: openingVi,
+            phase: 'free_roleplay',
+            voiceStyle,
+          },
+        ]);
+        playTtsAudio(openingText, {
+          accent: voiceAccent,
+          gender: aiVoiceGender,
+          style: voiceStyle,
+          expressive: voiceExpressive,
+        }).catch(() => {});
+      }
+    } else {
+      setTurns([]);
+    }
   };
 
   const handleRegenerateAtDifficulty = async () => {
@@ -343,6 +435,11 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
     setVoicePreferences({ gender: nextGender });
   };
 
+  const updateVoiceExpressive = (nextExpressive: boolean) => {
+    setVoiceExpressive(nextExpressive);
+    setVoicePreferences({ expressive: nextExpressive });
+  };
+
   const resolveLineGender = (idx: number): VoiceGender => {
     if (!activeScenario) return aiVoiceGender;
     if (shadowVoiceMode !== 'auto') return shadowVoiceMode;
@@ -361,6 +458,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
       await playTtsAudio(line.en, {
         accent: voiceAccent,
         gender: overrideGender ?? resolveLineGender(idx),
+        expressive: voiceExpressive,
         playbackRate: speed,
         onProgress: (r) => setLineProgress(r),
       });
@@ -396,6 +494,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
         await playTtsAudio(lines[i].en, {
           accent: voiceAccent,
           gender: resolveLineGender(i),
+          expressive: voiceExpressive,
           playbackRate: speed,
           onProgress: (r) => setLineProgress(r),
         });
@@ -490,8 +589,71 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
     stopFullDialoguePlayback();
     setStage('roleplay');
     setErrorMsg(null);
-    const firstAiText = turns[0]?.text || activeScenario.openingAiLine;
-    playTtsAudio(firstAiText, { accent: voiceAccent, gender: aiVoiceGender }).catch(() => {});
+    if (turns.length === 0) {
+      setRoleplayPhase('dialogue_qa');
+      setDialogueQaReadyForNext(false);
+      startDialogueQaOpener(activeScenario, effectiveUserRole, effectiveAiRole, true);
+      return;
+    }
+    const lastAiTurn = [...turns].reverse().find((t) => t.speaker === 'ai');
+    const firstAiText = lastAiTurn?.text || activeScenario.openingAiLine;
+    playTtsAudio(firstAiText, {
+      accent: voiceAccent,
+      gender: aiVoiceGender,
+      style: lastAiTurn?.voiceStyle,
+      expressive: voiceExpressive,
+    }).catch(() => {});
+  };
+
+  const switchRoleplayPhase = (nextPhase: 'dialogue_qa' | 'free_roleplay') => {
+    if (!activeScenario || nextPhase === roleplayPhase) return;
+    setRoleplayPhase(nextPhase);
+    setErrorMsg(null);
+
+    if (nextPhase === 'free_roleplay') {
+      const hasFreeTurn = turns.some((t) => t.phase === 'free_roleplay');
+      if (!hasFreeTurn) {
+        const openingBase = rolesSwapped
+          ? `Now let's jump into our open conversation! What would you like to discuss or ask me first?`
+          : activeScenario.openingAiLine;
+        const openingViBase = rolesSwapped
+          ? 'Bây giờ mình cùng bước vào hội thoại tự do nhé! Bạn muốn trao đổi hoặc hỏi điều gì trước?'
+          : activeScenario.openingAiLineVi;
+        const transitionText =
+          turns.length > 0 && !rolesSwapped
+            ? `Great job reviewing the dialogue! Now let's continue freely in real life: ${openingBase}`
+            : openingBase;
+        const transitionVi =
+          turns.length > 0 && !rolesSwapped
+            ? `Bạn nắm nội dung hội thoại mẫu rất tốt! Giờ mình cùng nhập vai tự do nhé: ${openingViBase}`
+            : openingViBase;
+        const freeStyle = 'Warm, enthusiastic, encouraging conversational tone moving into live roleplay';
+        setTurns((prev) => [
+          ...prev,
+          {
+            speaker: 'ai',
+            roleName: effectiveAiRole,
+            text: transitionText,
+            translationVi: transitionVi,
+            phase: 'free_roleplay',
+            voiceStyle: freeStyle,
+          },
+        ]);
+        setSuggestedHint('');
+        playTtsAudio(transitionText, {
+          accent: voiceAccent,
+          gender: aiVoiceGender,
+          style: freeStyle,
+          expressive: voiceExpressive,
+        }).catch(() => {});
+      }
+      return;
+    }
+
+    const hasDialogueTurn = turns.some((t) => t.phase === 'dialogue_qa');
+    if (!hasDialogueTurn) {
+      startDialogueQaOpener(activeScenario, effectiveUserRole, effectiveAiRole, turns.length === 0);
+    }
   };
 
   const submitRoleplayTurn = async (payload: {
@@ -503,6 +665,10 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
     if (!activeScenario) return;
     setProcessingRoleplay(true);
     setErrorMsg(null);
+    const dialogueQaTurnsCount = turns.filter(
+      (t) => t.speaker === 'user' && (t.phase === 'dialogue_qa' || !t.phase),
+    ).length;
+
     try {
       const res = await apiPost<{
         userTranscript: string;
@@ -512,12 +678,21 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
         aiReplyEn: string;
         aiReplyVi: string;
         suggestedUserHintEn: string;
+        aiVoiceStyle?: string;
+        readyForFreeRoleplay?: boolean;
       }>('/api/ai/roleplay/turn', {
         scenarioTitle: activeScenario.title,
         level: roleplayLevel,
         userRole: effectiveUserRole,
         aiRole: effectiveAiRole,
         languageMode,
+        roleplayPhase,
+        dialogueQaTurnsCount,
+        sampleDialogue: (activeScenario.shadowingLines || []).map((l) => ({
+          speaker: l.speaker,
+          en: l.en,
+          vi: l.vi,
+        })),
         history: turns.map((t) => ({ speaker: t.roleName, text: t.text })),
         ...payload,
       });
@@ -529,18 +704,29 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
         turnScore: res.turnScore,
         coachingVi: res.coachingVi,
         betterAlternativeEn: res.betterAlternativeEn,
+        phase: roleplayPhase,
       };
       const aiTurn: RoleplayTurn = {
         speaker: 'ai',
         roleName: effectiveAiRole,
         text: res.aiReplyEn,
         translationVi: res.aiReplyVi,
+        phase: roleplayPhase,
+        voiceStyle: res.aiVoiceStyle,
       };
 
       setTurns((prev) => [...prev, userTurn, aiTurn]);
       setSuggestedHint(res.suggestedUserHintEn);
+      if (roleplayPhase === 'dialogue_qa' && (res.readyForFreeRoleplay || dialogueQaTurnsCount + 1 >= 2)) {
+        setDialogueQaReadyForNext(true);
+      }
       setTextReply('');
-      playTtsAudio(res.aiReplyEn, { accent: voiceAccent, gender: aiVoiceGender }).catch(() => {});
+      playTtsAudio(res.aiReplyEn, {
+        accent: voiceAccent,
+        gender: aiVoiceGender,
+        style: res.aiVoiceStyle,
+        expressive: voiceExpressive,
+      }).catch(() => {});
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Lỗi xử lý lượt hội thoại.');
     } finally {
@@ -1249,6 +1435,35 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
             </div>
           )}
 
+          {/* Voice Expressiveness Mode */}
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 rounded-lg">
+            <span className="px-1.5 text-slate-500 dark:text-slate-400 whitespace-nowrap">Sắc thái:</span>
+            <button
+              type="button"
+              onClick={() => updateVoiceExpressive(true)}
+              className={`px-2 py-1 rounded cursor-pointer transition-colors whitespace-nowrap ${
+                voiceExpressive
+                  ? 'bg-amber-500 text-slate-950 font-semibold'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+              title="Giọng AI tự nhiên giàu cảm xúc và ngữ điệu thật"
+            >
+              Cảm xúc
+            </button>
+            <button
+              type="button"
+              onClick={() => updateVoiceExpressive(false)}
+              className={`px-2 py-1 rounded cursor-pointer transition-colors whitespace-nowrap ${
+                !voiceExpressive
+                  ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+              title="Giọng đọc chuẩn mực rõ từng âm"
+            >
+              Chuẩn rõ
+            </button>
+          </div>
+
           {/* Language Mode */}
           <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 rounded-lg">
             <Languages className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 ml-1 mr-0.5" />
@@ -1624,29 +1839,71 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
         </div>
       )}
 
-      {/* STAGE 2: ROLEPLAY WITH AI */}
+      {/* STAGE 2: ROLEPLAY WITH AI (2A: Sample Dialogue Q&A -> 2B: Open AI Roleplay) */}
       {stage === 'roleplay' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          <div className="lg:col-span-8 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-6 flex flex-col justify-between gap-4 min-h-[460px] shadow-sm dark:shadow-none">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700/80 pb-3">
-              <div className="text-xs text-slate-600 dark:text-slate-300">
-                Bạn nhập vai <strong className="text-sky-700 dark:text-sky-300">{effectiveUserRole}</strong> · AI đóng vai{' '}
-                <strong className="text-emerald-700 dark:text-emerald-300">{effectiveAiRole}</strong>
+          <div className="lg:col-span-8 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-6 flex flex-col justify-between gap-4 min-h-[500px] shadow-sm dark:shadow-none">
+            <div className="space-y-3 border-b border-slate-200 dark:border-slate-700/80 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-slate-600 dark:text-slate-300">
+                  Bạn nhập vai <strong className="text-sky-700 dark:text-sky-300">{effectiveUserRole}</strong> · AI đóng vai{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-300">{effectiveAiRole}</strong>
+                </div>
+                {languageMode === 'bilingual' ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowViTranslation((v) => !v)}
+                    className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    {showViTranslation ? 'Ẩn dịch tiếng Việt' : 'Hiện dịch tiếng Việt'}
+                  </button>
+                ) : (
+                  <span className="text-xs font-mono text-amber-700 dark:text-amber-300">English Only Mode</span>
+                )}
               </div>
-              {languageMode === 'bilingual' ? (
-                <button
-                  type="button"
-                  onClick={() => setShowViTranslation((v) => !v)}
-                  className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  {showViTranslation ? 'Ẩn dịch tiếng Việt' : 'Hiện dịch tiếng Việt'}
-                </button>
-              ) : (
-                <span className="text-xs font-mono text-amber-700 dark:text-amber-300">English Only Mode</span>
-              )}
+
+              {/* 2-Step Roleplay Flow Switcher */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 rounded-lg text-xs">
+                  <button
+                    type="button"
+                    onClick={() => switchRoleplayPhase('dialogue_qa')}
+                    className={`px-2.5 py-1.5 rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      roleplayPhase === 'dialogue_qa'
+                        ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Bước 2A · Hỏi đáp hội thoại mẫu
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchRoleplayPhase('free_roleplay')}
+                    className={`px-2.5 py-1.5 rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      roleplayPhase === 'free_roleplay'
+                        ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Bước 2B · Hỏi đáp tự do với AI
+                  </button>
+                </div>
+
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {roleplayPhase === 'dialogue_qa'
+                    ? 'Đóng vai hỏi & đáp về nội dung hội thoại Chặng 1'
+                    : 'Mở rộng hỏi đáp & ứng biến trực tiếp cùng AI'}
+                </span>
+              </div>
             </div>
 
             <div className="flex-1 space-y-3 overflow-y-auto max-h-96 pr-1">
+              {loadingDialogueOpener && turns.length === 0 && (
+                <div className="text-xs text-sky-700 dark:text-sky-300 italic py-4">
+                  AI đang nhập vai và chuẩn bị câu hỏi từ đoạn hội thoại mẫu Chặng 1...
+                </div>
+              )}
+
               {turns.map((turn, idx) => (
                 <div
                   key={idx}
@@ -1654,6 +1911,11 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                 >
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                     {turn.roleName}
+                    {turn.phase && (
+                      <span className="ml-1.5 text-slate-400 dark:text-slate-500">
+                        · {turn.phase === 'dialogue_qa' ? 'Hội thoại mẫu' : 'Hỏi đáp tự do'}
+                      </span>
+                    )}
                     {turn.turnScore !== undefined && (
                       <span className="ml-2 font-mono text-sky-700 dark:text-sky-300 font-semibold">· {turn.turnScore}/100</span>
                     )}
@@ -1675,10 +1937,15 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                         <button
                           type="button"
                           onClick={() =>
-                            playTtsAudio(turn.text, { accent: voiceAccent, gender: aiVoiceGender })
+                            playTtsAudio(turn.text, {
+                              accent: voiceAccent,
+                              gender: aiVoiceGender,
+                              style: turn.voiceStyle,
+                              expressive: voiceExpressive,
+                            })
                           }
                           className="p-1 text-slate-500 dark:text-slate-400 hover:text-sky-700 dark:hover:text-sky-300 shrink-0 cursor-pointer"
-                          title={`Nghe lại câu AI (${voiceAccent} · ${aiVoiceGender === 'female' ? 'Nữ' : 'Nam'})`}
+                          title={`Nghe lại câu AI (${voiceAccent} · ${aiVoiceGender === 'female' ? 'Nữ' : 'Nam'}${voiceExpressive ? ' · Cảm xúc' : ''})`}
                         >
                           <Volume2 className="w-4 h-4" />
                         </button>
@@ -1709,9 +1976,42 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               )}
             </div>
 
+            {roleplayPhase === 'dialogue_qa' && dialogueQaReadyForNext && (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-200 dark:border-emerald-700/60 rounded-lg px-3.5 py-2.5 text-xs">
+                <span className="text-emerald-800 dark:text-emerald-200 font-medium">
+                  Bạn đã hoàn thành phần hỏi đáp nội dung hội thoại mẫu. Sẵn sàng sang hỏi đáp mở rộng chưa?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => switchRoleplayPhase('free_roleplay')}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 font-semibold rounded-md inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                >
+                  Sang Bước 2B: Hỏi đáp tự do với AI
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {suggestedHint && (
-              <div className="text-xs bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-700 dark:text-slate-300">
-                Gợi ý đáp lại: <span className="text-sky-700 dark:text-sky-300 font-medium">"{suggestedHint}"</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-700 dark:text-slate-300">
+                <span>
+                  Gợi ý đáp lại: <span className="text-sky-700 dark:text-sky-300 font-medium">"{suggestedHint}"</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    playTtsAudio(suggestedHint, {
+                      accent: voiceAccent,
+                      gender: aiVoiceGender === 'female' ? 'male' : 'female',
+                      expressive: voiceExpressive,
+                    }).catch(() => {})
+                  }
+                  className="text-sky-700 dark:text-sky-300 hover:underline inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                  title="Nghe mẫu câu gợi ý"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  Nghe gợi ý
+                </button>
               </div>
             )}
 
@@ -1719,8 +2019,8 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               <button
                 type="button"
                 onClick={handleRoleplayMicToggle}
-                disabled={processingRoleplay}
-                className={`px-4 py-2.5 text-sm font-semibold rounded-lg inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+                disabled={processingRoleplay || loadingDialogueOpener}
+                className={`px-4 py-2.5 text-sm font-semibold rounded-lg inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
                   isRecording
                     ? 'bg-rose-600 text-white'
                     : 'bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950'
@@ -1742,13 +2042,17 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                   type="text"
                   value={textReply}
                   onChange={(e) => setTextReply(e.target.value)}
-                  disabled={processingRoleplay || isRecording}
-                  placeholder="Hoặc gõ câu trả lời tiếng Anh..."
+                  disabled={processingRoleplay || loadingDialogueOpener || isRecording}
+                  placeholder={
+                    roleplayPhase === 'dialogue_qa'
+                      ? 'Hỏi hoặc trả lời về đoạn hội thoại mẫu bằng tiếng Anh...'
+                      : 'Nhập câu hỏi hoặc câu trả lời tiếng Anh của bạn...'
+                  }
                   className="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-sky-500 dark:focus:border-sky-400"
                 />
                 <button
                   type="submit"
-                  disabled={processingRoleplay || !textReply.trim()}
+                  disabled={processingRoleplay || loadingDialogueOpener || !textReply.trim()}
                   className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 disabled:opacity-50 cursor-pointer"
                   title="Gửi văn bản"
                 >
@@ -1760,28 +2064,39 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
 
           <div className="lg:col-span-4 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-6 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none">
             <div className="space-y-4">
-              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 rounded-lg text-xs w-fit">
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 rounded-lg text-xs w-fit">
                 <button
                   type="button"
                   onClick={() => setStage2RightTab('study')}
-                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap ${
                     stage2RightTab === 'study'
                       ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  Từ & Mẫu câu gợi ý
+                  Từ &amp; Mẫu câu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStage2RightTab('dialogue')}
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap ${
+                    stage2RightTab === 'dialogue'
+                      ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Hội thoại mẫu ({safeShadowLines.length})
                 </button>
                 <button
                   type="button"
                   onClick={() => setStage2RightTab('guide')}
-                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors ${
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap ${
                     stage2RightTab === 'guide'
                       ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  Hướng dẫn nhập vai
+                  Hướng dẫn
                 </button>
               </div>
 
@@ -1836,12 +2151,53 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                     </>
                   )}
                 </div>
+              ) : stage2RightTab === 'dialogue' ? (
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-1 text-xs">
+                  <div className="text-slate-500 dark:text-slate-400">
+                    Xem nhanh đoạn hội thoại mẫu Chặng 1 để đặt câu hỏi hoặc trả lời đúng ngữ cảnh:
+                  </div>
+                  {safeShadowLines.map((l, idx) => (
+                    <div
+                      key={idx}
+                      className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sky-700 dark:text-sky-300">
+                          {idx + 1}. {l.speaker}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            playTtsAudio(l.en, {
+                              accent: voiceAccent,
+                              gender: getSpeakerAutoGender(safeShadowLines, idx),
+                              expressive: voiceExpressive,
+                            }).catch(() => {})
+                          }
+                          className="p-1 text-slate-500 dark:text-slate-400 hover:text-sky-700 dark:hover:text-sky-300 cursor-pointer"
+                          title="Nghe lại câu này"
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="text-slate-900 dark:text-slate-100 leading-snug">{l.en}</div>
+                      {!hideViInRoleplay && l.vi && (
+                        <div className="text-slate-500 dark:text-slate-400">{l.vi}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               ) : (
                 <div className="space-y-3">
-                  <h3 className="text-base font-semibold text-[#243658] dark:text-slate-100">Hướng dẫn nhập vai</h3>
+                  <h3 className="text-base font-semibold text-[#243658] dark:text-slate-100">Lộ trình Chặng 2</h3>
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{activeScenario.descriptionVi}</p>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 space-y-1 pt-2">
-                    <div>• Nên trao đổi tối thiểu 2–3 lượt để AI trích xuất lỗi sai chính xác.</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 space-y-1.5 pt-2">
+                    <div>
+                      <strong className="text-slate-800 dark:text-slate-200">Bước 2A:</strong> Nhập vai hỏi &amp; đáp về nội dung đoạn hội thoại mẫu vừa học ở Chặng 1.
+                    </div>
+                    <div>
+                      <strong className="text-slate-800 dark:text-slate-200">Bước 2B:</strong> Chuyển sang hỏi đáp mở rộng &amp; ứng biến thực tế cùng AI.
+                    </div>
                     <div>• Bấm vào bất kỳ từ nào trong khung chat để tra từ điển tức thì.</div>
                     <div>• Khi kết thúc, bạn có thể lưu các lỗi sai vào mục Review để ôn lại.</div>
                   </div>
@@ -1849,14 +2205,26 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={handleFinishAndEvaluate}
-              disabled={evaluatingRubric || turns.filter((t) => t.speaker === 'user').length === 0}
-              className="w-full px-4 py-3 bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 font-semibold text-sm rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
-            >
-              {evaluatingRubric ? 'AI đang chấm điểm & lọc lỗi sai...' : 'Kết thúc & Chấm điểm giao tiếp'}
-            </button>
+            <div className="space-y-2">
+              {roleplayPhase === 'dialogue_qa' && (
+                <button
+                  type="button"
+                  onClick={() => switchRoleplayPhase('free_roleplay')}
+                  className="w-full px-4 py-2.5 bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 border border-sky-200 dark:border-sky-500/40 text-sky-800 dark:text-sky-200 font-semibold text-xs rounded-lg transition-colors cursor-pointer"
+                >
+                  Chuyển sang Bước 2B: Hỏi đáp tự do với AI →
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleFinishAndEvaluate}
+                disabled={evaluatingRubric || turns.filter((t) => t.speaker === 'user').length === 0}
+                className="w-full px-4 py-3 bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 font-semibold text-sm rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                {evaluatingRubric ? 'AI đang chấm điểm & lọc lỗi sai...' : 'Kết thúc & Chấm điểm giao tiếp'}
+              </button>
+            </div>
           </div>
         </div>
       )}

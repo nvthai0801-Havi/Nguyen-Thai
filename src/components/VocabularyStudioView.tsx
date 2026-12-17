@@ -53,6 +53,7 @@ import {
 } from '../types';
 import {
   apiPost,
+  cancelActiveMicRecording,
   getVoicePreferences,
   playCompletionChime,
   playTtsAudio,
@@ -577,12 +578,6 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
     setIsFlipped(false);
   }, [currentWord?.id]);
 
-  useEffect(() => {
-    return () => {
-      stopActiveAudio();
-    };
-  }, [selectedTopicId, studyMode]);
-
   const speakText = async (text: string, customRate = playbackRate) => {
     if (!text.trim()) return;
     setIsPlayingAudio(true);
@@ -850,6 +845,23 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
   const [analyzingSamplePron, setAnalyzingSamplePron] = useState(false);
   const [samplePronResult, setSamplePronResult] = useState<PronunciationFeedback | null>(null);
   const [samplePronError, setSamplePronError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      stopActiveAudio();
+      cancelActiveMicRecording();
+      setIsPlayingAudio(false);
+      setIsRecordingCard(false);
+      setCardRecorder(null);
+      setCardMicLevel(0);
+      setIsRecordingUsage(false);
+      setUsageRecorder(null);
+      setUsageMicLevel(0);
+      setIsRecordingSample(false);
+      setSampleRecorder(null);
+      setSampleMicLevel(0);
+    };
+  }, [selectedTopicId, studyMode]);
 
   const loadAiQuestionForWord = async (wordItem: VocabWordItem, lvl = aiLevel) => {
     setLoadingAiQuestion(true);

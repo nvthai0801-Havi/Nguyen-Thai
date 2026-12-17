@@ -77,6 +77,11 @@ import {
   VocabSrsRecord,
 } from './types';
 import { addDaysToDateKey, apiPost, getLocalDateKey } from './utils/audio';
+import {
+  loadSyncedShadowingCache,
+  mergeShadowingLessons,
+  saveSyncedLessonToCache,
+} from './utils/shadowingCache';
 import { scheduleVocabSrs } from './utils/vocabSrs';
 
 const GUEST_VOCAB_SRS_STORAGE_KEY = 'suaspeak_vocab_srs_v1';
@@ -170,7 +175,9 @@ export default function App() {
   const [customScenarios, setCustomScenarios] = useState<ScenarioItem[]>([]);
   const [selectedScenarioId, setSelectedScenarioId] = useState<string | null>(null);
   const [reflexTopics, setReflexTopics] = useState<ReflexTopicData[]>(PRESET_REFLEX_TOPICS);
-  const [shadowingLessons, setShadowingLessons] = useState<ShadowingLessonData[]>(PRESET_SHADOWING_LESSONS);
+  const [shadowingLessons, setShadowingLessons] = useState<ShadowingLessonData[]>(() =>
+    mergeShadowingLessons(PRESET_SHADOWING_LESSONS, loadSyncedShadowingCache()),
+  );
   const [sessions, setSessions] = useState<PracticeSessionRecord[]>([]);
   const [lessonProgress, setLessonProgress] = useState<LessonProgressRecord[]>([]);
   const [translationProgress, setTranslationProgress] = useState<TranslationProgressRecord[]>([]);
@@ -218,14 +225,17 @@ export default function App() {
         setSavedWords([]);
         setVocabProgressMap(loadGuestVocabSrs());
         setReflexTopics(PRESET_REFLEX_TOPICS);
-        setShadowingLessons(PRESET_SHADOWING_LESSONS);
+        setShadowingLessons(
+          mergeShadowingLessons(PRESET_SHADOWING_LESSONS, loadSyncedShadowingCache()),
+        );
         return;
       }
 
       const userRef = doc(db, 'users', fbUser.uid);
       try {
         const snap = await getDoc(userRef);
-        const displayName = fbUser.displayName || 'Người học SuaSpeak';
+        const displayName = (fbUser.displayName || '').trim().slice(0, 80) || 'Người học SuaSpeak';
+        const avatarInitials = getInitials(displayName).slice(0, 4) || 'SS';
         if (!snap.exists()) {
           const initialProfile = {
             uid: fbUser.uid,
@@ -243,7 +253,7 @@ export default function App() {
           await setDoc(doc(db, 'leaderboard', fbUser.uid), {
             uid: fbUser.uid,
             displayName,
-            avatarInitials: getInitials(displayName),
+            avatarInitials,
             xp: 0,
             streak: 0,
             avgScore: 0,
@@ -321,7 +331,7 @@ export default function App() {
     );
 
     const unsubCustomScenarios = onSnapshot(
-      query(collection(db, `users/${uid}/customScenarios`), where('uid', '==', uid)),
+      query(collection(db, `users/${uid}/customScenarios`), where('uid', '==', uid), limit(100)),
       (snap) => {
         const list = snap.docs
           .map((d) => ({
@@ -366,7 +376,7 @@ export default function App() {
     );
 
     const unsubReflex = onSnapshot(
-      query(collection(db, `users/${uid}/reflexTopics`), where('uid', '==', uid)),
+      query(collection(db, `users/${uid}/reflexTopics`), where('uid', '==', uid), limit(100)),
       (snap) => {
         const remoteTopics: ReflexTopicData[] = snap.docs.map((d) => {
           const data = d.data() as Omit<ReflexTopicData, 'id'>;
@@ -396,33 +406,40 @@ export default function App() {
     );
 
     const unsubLessons = onSnapshot(
-      query(collection(db, `users/${uid}/shadowingLessons`), where('uid', '==', uid)),
+      query(collection(db, `users/${uid}/shadowingLessons`), where('uid', '==', uid), limit(150)),
       (snap) => {
         const remote = snap.docs
           .map((d) => {
             const data = d.data() as Omit<ShadowingLessonData, 'id'>;
-            return {
+            const syncedAtMs = d.data().createdAt?.toMillis?.() || Date.now();
+            const normalized: ShadowingLessonData & { _ts: number } = {
               ...data,
               id: d.id,
-              categoryTitleVi: data.categoryTitleVi || 'Bài tự tạo từ Link',
+              fullSynced: data.fullSynced ?? true,
+              syncedAtMs,
+              categoryTitleVi: data.categoryTitleVi || 'Bài đã đồng bộ & lưu',
               imageUrl:
                 data.sourceType === 'youtube' &&
                 data.embedId &&
                 (!data.imageUrl || data.imageUrl.includes('/src/assets/images/'))
                   ? `https://i.ytimg.com/vi/${data.embedId}/hqdefault.jpg`
                   : data.imageUrl || SHADOWING_STUDIO_IMAGE,
-              _ts: d.data().createdAt?.toMillis?.() || 0,
+              _ts: syncedAtMs,
             };
+            saveSyncedLessonToCache(normalized);
+            return normalized;
           })
           .sort((a, b) => b._ts - a._ts)
           .map(({ _ts: _unused, ...rest }) => rest);
-        setShadowingLessons([...remote, ...PRESET_SHADOWING_LESSONS]);
+        setShadowingLessons(
+          mergeShadowingLessons(PRESET_SHADOWING_LESSONS, [...remote, ...loadSyncedShadowingCache()]),
+        );
       },
       (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/shadowingLessons`),
     );
 
     const unsubWords = onSnapshot(
-      query(collection(db, `users/${uid}/savedWords`), where('uid', '==', uid)),
+      query(collection(db, `users/${uid}/savedWords`), where('uid', '==', uid), limit(500)),
       (snap) => {
         const list = snap.docs
           .map((d) => ({
@@ -443,7 +460,7 @@ export default function App() {
     );
 
     const unsubMistakes = onSnapshot(
-      query(collection(db, `users/${uid}/mistakeReviews`), where('uid', '==', uid)),
+      query(collection(db, `users/${uid}/mistakeReviews`), where('uid', '==', uid), limit(300)),
       (snap) => {
         const list = snap.docs
           .map((d) => {
@@ -466,7 +483,7 @@ export default function App() {
     );
 
     const unsubLessonProgress = onSnapshot(
-      query(collection(db, `users/${uid}/lessonProgress`), where('uid', '==', uid)),
+      query(collection(db, `users/${uid}/lessonProgress`), where('uid', '==', uid), limit(200)),
       (snap) => {
         const list: LessonProgressRecord[] = snap.docs.map((d) => {
           const data = d.data();
@@ -486,7 +503,7 @@ export default function App() {
     );
 
     const unsubTranslationProgress = onSnapshot(
-      query(collection(db, `users/${uid}/translationProgress`), where('uid', '==', uid)),
+      query(collection(db, `users/${uid}/translationProgress`), where('uid', '==', uid), limit(500)),
       (snap) => {
         const list: TranslationProgressRecord[] = snap.docs.map((d) => {
           const data = d.data();
@@ -595,35 +612,47 @@ export default function App() {
         avoidSentence: forceNew ? dailyChunk.sentenceEn : '',
       });
 
-      const safeChunks = Array.isArray(generated?.chunks) ? generated.chunks : [];
+      const safeChunks = (Array.isArray(generated?.chunks) ? generated.chunks : []).slice(0, 6);
+      const validChunks: DailyChunkData['chunks'] =
+        safeChunks.length > 0
+          ? safeChunks
+          : [
+              {
+                phrase: (generated?.sentenceEn || 'Practice daily').slice(0, 120),
+                meaningVi: (generated?.sentenceVi || 'Luyện tập hằng ngày').slice(0, 160),
+                usageNoteVi: 'Cụm từ trọng tâm của câu hôm nay.',
+                exampleEn: (generated?.sentenceEn || 'Practice daily.').slice(0, 240),
+                exampleVi: (generated?.sentenceVi || 'Luyện tập hằng ngày.').slice(0, 240),
+              },
+            ];
       const nextChunk: DailyChunkData = {
         id: key,
         dateKey: todayKey,
-        topic,
+        topic: topic.slice(0, 80) || 'Daily Conversation',
         level,
-        sentenceEn: generated?.sentenceEn || '',
-        sentenceVi: generated?.sentenceVi || '',
-        ipa: generated?.ipa || '',
-        contextNoteVi: generated?.contextNoteVi || '',
-        pronunciationTipVi: generated?.pronunciationTipVi || '',
-        chunks: safeChunks,
+        sentenceEn: (generated?.sentenceEn || '').slice(0, 500),
+        sentenceVi: (generated?.sentenceVi || '').slice(0, 500),
+        ipa: (generated?.ipa || '').slice(0, 500),
+        contextNoteVi: (generated?.contextNoteVi || '').slice(0, 1000),
+        pronunciationTipVi: (generated?.pronunciationTipVi || '').slice(0, 1000),
+        chunks: validChunks,
         memorized: false,
         bestScore: 0,
       };
       setDailyChunk(nextChunk);
 
-      if (user && nextChunk.sentenceEn) {
+      if (user && nextChunk.sentenceEn && nextChunk.sentenceVi) {
         await setDoc(doc(db, `users/${user.uid}/dailyChunks`, key), {
           uid: user.uid,
-          dateKey: todayKey,
-          topic,
+          dateKey: todayKey.slice(0, 10),
+          topic: nextChunk.topic,
           level,
           sentenceEn: nextChunk.sentenceEn,
           sentenceVi: nextChunk.sentenceVi,
           ipa: nextChunk.ipa,
           contextNoteVi: nextChunk.contextNoteVi,
           pronunciationTipVi: nextChunk.pronunciationTipVi,
-          chunks: safeChunks,
+          chunks: validChunks,
           memorized: false,
           bestScore: 0,
           createdAt: serverTimestamp(),
@@ -674,29 +703,39 @@ export default function App() {
   const awardXpAndStreak = async (xpDelta: number, latestScore?: number, incrementScenarios = false) => {
     if (!user || !userProfile || xpDelta <= 0) return;
     const yesterday = addDaysToDateKey(todayKey, -1);
-    let nextStreak = userProfile.streak;
+    let nextStreak = Number(userProfile.streak) || 0;
     if (userProfile.lastPracticeDate !== todayKey) {
-      nextStreak = userProfile.lastPracticeDate === yesterday ? userProfile.streak + 1 : 1;
+      nextStreak = userProfile.lastPracticeDate === yesterday ? nextStreak + 1 : 1;
     }
-    const nextXp = userProfile.xp + xpDelta;
+    nextStreak = Math.max(0, Math.min(10000, Math.round(nextStreak)));
+    const nextXp = Math.max(0, Math.min(10000000, Math.round((Number(userProfile.xp) || 0) + xpDelta)));
     try {
       await updateDoc(doc(db, 'users', user.uid), {
         xp: nextXp,
         streak: nextStreak,
-        lastPracticeDate: todayKey,
+        lastPracticeDate: todayKey.slice(0, 10),
         updatedAt: serverTimestamp(),
       });
 
       const lbRef = doc(db, 'leaderboard', user.uid);
       const lbSnap = await getDoc(lbRef);
       const prevLb = lbSnap.exists() ? lbSnap.data() : null;
-      const prevCount = prevLb?.scenariosCompleted || 0;
-      const prevAvg = prevLb?.avgScore || 0;
-      const nextCount = incrementScenarios ? prevCount + 1 : prevCount;
-      const nextAvg =
-        latestScore !== undefined
-          ? Math.round((prevAvg * Math.max(1, prevCount) + latestScore) / Math.max(1, prevCount + 1))
-          : prevAvg;
+      const prevCount = Math.max(0, Math.round(Number(prevLb?.scenariosCompleted) || 0));
+      const prevAvg = Math.max(0, Math.min(100, Math.round(Number(prevLb?.avgScore) || 0)));
+      const nextCount = incrementScenarios ? Math.min(100000, prevCount + 1) : prevCount;
+      let nextAvg = prevAvg;
+      if (latestScore !== undefined && Number.isFinite(latestScore)) {
+        const clampedLatest = Math.max(0, Math.min(100, Math.round(latestScore)));
+        if (prevCount === 0 && prevAvg === 0) {
+          nextAvg = clampedLatest;
+        } else {
+          const denom = Math.max(1, prevCount) + 1;
+          nextAvg = Math.max(
+            0,
+            Math.min(100, Math.round((prevAvg * Math.max(1, prevCount) + clampedLatest) / denom)),
+          );
+        }
+      }
 
       await updateDoc(lbRef, {
         xp: nextXp,
@@ -731,38 +770,45 @@ export default function App() {
     estimatedLevel: CefrLevel;
     recommendedTopicId: string;
   }) => {
+    const cleanName = (result.displayName || '').trim().slice(0, 80) || 'Người học SuaSpeak';
+    const cleanGoal = (result.learningGoal || '').trim().slice(0, 120);
+    const cleanMinutes = Math.max(5, Math.min(240, Math.round(Number(result.dailyGoalMinutes) || 15)));
+    const cleanCats = (result.preferredCategories || [])
+      .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+      .slice(0, 8);
+
     setDailyLevel(result.estimatedLevel);
     if (!user) {
       setUserProfile((prev) => ({
         uid: prev?.uid || 'guest',
-        displayName: result.displayName,
+        displayName: cleanName,
         xp: prev?.xp || 0,
         streak: prev?.streak || 0,
         lastPracticeDate: prev?.lastPracticeDate || '',
-        dailyGoalMinutes: result.dailyGoalMinutes,
+        dailyGoalMinutes: cleanMinutes,
         reminderEnabled: prev?.reminderEnabled || false,
         reminderTime: prev?.reminderTime || '20:00',
-        learningGoal: result.learningGoal,
+        learningGoal: cleanGoal,
         estimatedLevel: result.estimatedLevel,
         onboardingCompleted: true,
-        preferredCategories: result.preferredCategories,
+        preferredCategories: cleanCats,
       }));
       return;
     }
 
     try {
       await updateDoc(doc(db, 'users', user.uid), {
-        displayName: result.displayName.slice(0, 80),
-        learningGoal: result.learningGoal.slice(0, 120),
+        displayName: cleanName,
+        learningGoal: cleanGoal,
         estimatedLevel: result.estimatedLevel,
         onboardingCompleted: true,
-        preferredCategories: result.preferredCategories.slice(0, 8),
-        dailyGoalMinutes: Math.max(5, Math.min(240, result.dailyGoalMinutes)),
+        preferredCategories: cleanCats,
+        dailyGoalMinutes: cleanMinutes,
         updatedAt: serverTimestamp(),
       });
       await updateDoc(doc(db, 'leaderboard', user.uid), {
-        displayName: result.displayName.slice(0, 80),
-        avatarInitials: getInitials(result.displayName),
+        displayName: cleanName,
+        avatarInitials: getInitials(cleanName).slice(0, 4) || 'SS',
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -771,7 +817,8 @@ export default function App() {
   };
 
   const handleMarkDailyMemorized = async (bestScore?: number) => {
-    const scoreVal = bestScore !== undefined ? Math.max(dailyChunk.bestScore, bestScore) : dailyChunk.bestScore;
+    const rawScore = bestScore !== undefined ? Math.max(dailyChunk.bestScore, bestScore) : dailyChunk.bestScore;
+    const scoreVal = Math.max(0, Math.min(100, Math.round(Number(rawScore) || 0)));
     setDailyChunk((prev) => ({ ...prev, memorized: true, bestScore: scoreVal }));
     if (!user || !dailyChunk.id) return;
     try {
@@ -780,7 +827,7 @@ export default function App() {
         bestScore: scoreVal,
         updatedAt: serverTimestamp(),
       });
-      await awardXpAndStreak(25, bestScore);
+      await awardXpAndStreak(25, bestScore !== undefined ? scoreVal : undefined);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}/dailyChunks/${dailyChunk.id}`);
     }
@@ -816,8 +863,20 @@ export default function App() {
     session: Omit<PracticeSessionRecord, 'id' | 'createdAtMs'>,
     xpEarned: number,
   ) => {
+    const clampScore = (v: number) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+    const safeOverall = clampScore(session.overallScore);
+    const safeTurns: PracticeSessionRecord['turns'] =
+      session.turns && session.turns.length > 0
+        ? session.turns.slice(0, 40)
+        : [{ speaker: 'ai', roleName: 'Coach', text: 'Completed practice session' }];
     const localRecord: PracticeSessionRecord = {
       ...session,
+      overallScore: safeOverall,
+      pronunciationScore: clampScore(session.pronunciationScore),
+      fluencyScore: clampScore(session.fluencyScore),
+      vocabularyScore: clampScore(session.vocabularyScore),
+      grammarScore: clampScore(session.grammarScore),
+      turns: safeTurns,
       id: `ses-${Date.now()}`,
       createdAtMs: Date.now(),
     };
@@ -828,21 +887,21 @@ export default function App() {
     try {
       await addDoc(collection(db, `users/${user.uid}/sessions`), {
         uid: user.uid,
-        scenarioId: session.scenarioId,
-        scenarioTitle: session.scenarioTitle,
+        scenarioId: (session.scenarioId || 'session').slice(0, 128),
+        scenarioTitle: (session.scenarioTitle || 'Phiên luyện nói').slice(0, 140),
         level: session.level,
         mode: session.mode,
-        turns: session.turns.slice(0, 40),
-        overallScore: Math.round(session.overallScore),
-        pronunciationScore: Math.round(session.pronunciationScore),
-        fluencyScore: Math.round(session.fluencyScore),
-        vocabularyScore: Math.round(session.vocabularyScore),
-        grammarScore: Math.round(session.grammarScore),
-        summaryVi: session.summaryVi,
+        turns: safeTurns,
+        overallScore: safeOverall,
+        pronunciationScore: localRecord.pronunciationScore,
+        fluencyScore: localRecord.fluencyScore,
+        vocabularyScore: localRecord.vocabularyScore,
+        grammarScore: localRecord.grammarScore,
+        summaryVi: (session.summaryVi || '').slice(0, 2000),
         createdAt: serverTimestamp(),
       });
       if (xpEarned > 0) {
-        await awardXpAndStreak(xpEarned, session.overallScore, true);
+        await awardXpAndStreak(xpEarned, safeOverall, true);
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/sessions`);
@@ -970,17 +1029,28 @@ export default function App() {
     if (!user) return;
     const ref = doc(db, `users/${user.uid}/translationProgress`, docId);
     try {
-      await setDoc(ref, {
-        uid: user.uid,
-        itemId: record.itemId.slice(0, 80),
-        level: record.level,
-        categoryId: record.categoryId.slice(0, 64),
-        mode: record.mode,
-        bestScore: cleanScore,
-        attempts: cleanAttempts,
-        lastAnswer: cleanAnswer,
-        updatedAt: serverTimestamp(),
-      });
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          uid: user.uid,
+          itemId: record.itemId.slice(0, 128) || 'item',
+          level: record.level,
+          categoryId: record.categoryId.slice(0, 64) || 'daily_life',
+          mode: record.mode,
+          bestScore: cleanScore,
+          attempts: cleanAttempts,
+          lastAnswer: cleanAnswer,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(ref, {
+          mode: record.mode,
+          bestScore: cleanScore,
+          attempts: cleanAttempts,
+          lastAnswer: cleanAnswer,
+          updatedAt: serverTimestamp(),
+        });
+      }
       await awardXpAndStreak(xpEarned, cleanScore);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/translationProgress/${docId}`);
@@ -998,7 +1068,7 @@ export default function App() {
     const storedRecord: VocabSrsRecord = { ...nextRecord, wordId: meta.wordId };
 
     setVocabProgressMap((prev) => {
-      const updated = { ...prev, [meta.wordId]: storedRecord };
+      const updated = { ...prev, [meta.wordId]: storedRecord, [docId]: storedRecord };
       if (!user) {
         try {
           localStorage.setItem(GUEST_VOCAB_SRS_STORAGE_KEY, JSON.stringify(updated));
@@ -1091,14 +1161,18 @@ export default function App() {
     nextReviewDate: string,
   ) => {
     const target = reflexTopics.find((t) => t.id === topicId);
+    const safeSessionsCompleted = Math.max(0, Math.min(3, Math.round(Number(nextSessionsCompleted) || 1)));
+    const safeNextDate = (nextReviewDate || todayKey).slice(0, 10);
+    const safeToday = todayKey.slice(0, 10);
+
     setReflexTopics((prev) =>
       prev.map((t) =>
         t.id === topicId
           ? {
               ...t,
-              sessionsCompleted: nextSessionsCompleted,
-              nextReviewDate,
-              lastStudiedDate: todayKey,
+              sessionsCompleted: safeSessionsCompleted,
+              nextReviewDate: safeNextDate,
+              lastStudiedDate: safeToday,
             }
           : t,
       ),
@@ -1111,28 +1185,31 @@ export default function App() {
       if (!snap.exists()) {
         await setDoc(ref, {
           uid: user.uid,
-          topicKey: target.topicKey,
-          title: target.title,
-          titleVi: target.titleVi,
-          contextVi: target.contextVi,
+          topicKey: (target.topicKey || topicId).slice(0, 128),
+          title: (target.title || 'Reflex Topic').slice(0, 138),
+          titleVi: (target.titleVi || target.title || 'Chủ đề phản xạ').slice(0, 138),
+          contextVi: (target.contextVi || 'Luyện phản xạ theo chủ đề').slice(0, 580),
           level: target.level,
-          isAiGenerated: target.isAiGenerated,
-          sessionsCompleted: nextSessionsCompleted,
-          nextReviewDate,
-          lastStudiedDate: todayKey,
-          listeningItems: target.listeningItems,
-          qaPrompts: target.qaPrompts,
-          sentenceTasks: target.sentenceTasks,
+          isAiGenerated: Boolean(target.isAiGenerated),
+          sessionsCompleted: safeSessionsCompleted,
+          nextReviewDate: safeNextDate,
+          lastStudiedDate: safeToday,
+          listeningItems: (target.listeningItems || []).slice(0, 10),
+          qaPrompts: (target.qaPrompts || []).slice(0, 10),
+          sentenceTasks: (target.sentenceTasks || []).slice(0, 10),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       } else {
-        await updateDoc(ref, {
-          sessionsCompleted: nextSessionsCompleted,
-          nextReviewDate,
-          lastStudiedDate: todayKey,
-          updatedAt: serverTimestamp(),
-        });
+        const existingSessions = Number(snap.data()?.sessionsCompleted) || 0;
+        if (existingSessions < 3) {
+          await updateDoc(ref, {
+            sessionsCompleted: safeSessionsCompleted,
+            nextReviewDate: safeNextDate,
+            lastStudiedDate: safeToday,
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
       await awardXpAndStreak(40);
     } catch (err) {
@@ -1141,35 +1218,62 @@ export default function App() {
   };
 
   const handleSaveShadowingLesson = async (lesson: ShadowingLessonData) => {
-    setShadowingLessons((prev) => [lesson, ...prev.filter((l) => l.id !== lesson.id)]);
+    const lessonToSave: ShadowingLessonData = {
+      ...lesson,
+      fullSynced: lesson.fullSynced ?? true,
+      syncedAtMs: lesson.syncedAtMs ?? Date.now(),
+    };
+    saveSyncedLessonToCache(lessonToSave);
+    setShadowingLessons((prev) => mergeShadowingLessons(prev, [lessonToSave]));
     if (!user) return;
-    const docId = makeDocKey(lesson.id);
+    const docId = makeDocKey(lessonToSave.id);
     const ref = doc(db, `users/${user.uid}/shadowingLessons`, docId);
-    const safeLines = (lesson.lines || []).slice(0, 2000).map((line) => ({
+    const safeLines = (lessonToSave.lines || []).slice(0, 1800).map((line) => ({
       startSec: Number(line.startSec) || 0,
       endSec: Number(line.endSec) || 0,
       en: (line.en || '').slice(0, 320),
       vi: (line.vi || '').slice(0, 420),
       ipa: (line.ipa || '').slice(0, 320),
     }));
-    const safeTitle = (lesson.title || 'Shadowing Lesson').slice(0, 155);
+    if (safeLines.length === 0) return;
+
+    const safeTitle = (lessonToSave.title || 'Shadowing Lesson').slice(0, 155);
+    const optionalMetadata: Record<string, unknown> = {
+      fullSynced: Boolean(lessonToSave.fullSynced),
+    };
+    if (lessonToSave.categoryId) optionalMetadata.categoryId = lessonToSave.categoryId.slice(0, 64);
+    if (lessonToSave.categoryTitleVi)
+      optionalMetadata.categoryTitleVi = lessonToSave.categoryTitleVi.slice(0, 100);
+    if (lessonToSave.descriptionVi)
+      optionalMetadata.descriptionVi = lessonToSave.descriptionVi.slice(0, 400);
+    if (lessonToSave.imageUrl && !lessonToSave.imageUrl.startsWith('data:'))
+      optionalMetadata.imageUrl = lessonToSave.imageUrl.slice(0, 500);
+    if (lessonToSave.channelName)
+      optionalMetadata.channelName = lessonToSave.channelName.slice(0, 120);
+    if (lessonToSave.channelHandle)
+      optionalMetadata.channelHandle = lessonToSave.channelHandle.slice(0, 80);
+    if (lessonToSave.channelUrl)
+      optionalMetadata.channelUrl = lessonToSave.channelUrl.slice(0, 300);
+
     try {
       const snap = await getDoc(ref);
       if (!snap.exists()) {
         await setDoc(ref, {
           uid: user.uid,
           title: safeTitle,
-          sourceType: lesson.sourceType,
-          sourceUrl: (lesson.sourceUrl || '').slice(0, 490),
-          embedId: (lesson.embedId || '').slice(0, 195),
-          level: lesson.level,
+          sourceType: lessonToSave.sourceType,
+          sourceUrl: (lessonToSave.sourceUrl || '').slice(0, 490),
+          embedId: (lessonToSave.embedId || '').slice(0, 195),
+          level: lessonToSave.level,
           lines: safeLines,
+          ...optionalMetadata,
           createdAt: serverTimestamp(),
         });
       } else {
         await updateDoc(ref, {
           title: safeTitle,
           lines: safeLines,
+          ...optionalMetadata,
         });
       }
     } catch (err) {
@@ -1223,13 +1327,23 @@ export default function App() {
   };
 
   const handleUpdateReminder = async (enabled: boolean, time: string, dailyGoalMinutes: number) => {
-    if (!user || !userProfile) return;
+    const cleanTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(time) ? time : '20:00';
+    const cleanGoal = Math.max(5, Math.min(240, Math.round(Number(dailyGoalMinutes) || 15)));
+    if (!user || !userProfile) {
+      setUserProfile((prev) =>
+        prev
+          ? { ...prev, reminderEnabled: Boolean(enabled), reminderTime: cleanTime, dailyGoalMinutes: cleanGoal }
+          : prev,
+      );
+      return;
+    }
+    const cleanName = (userProfile.displayName || '').trim().slice(0, 80) || 'Người học SuaSpeak';
     try {
       await updateDoc(doc(db, 'users', user.uid), {
-        displayName: userProfile.displayName,
-        reminderEnabled: enabled,
-        reminderTime: time,
-        dailyGoalMinutes,
+        displayName: cleanName,
+        reminderEnabled: Boolean(enabled),
+        reminderTime: cleanTime,
+        dailyGoalMinutes: cleanGoal,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -1298,13 +1412,17 @@ export default function App() {
         ? `Bạn có ${dueReviewCount} chủ đề đến hạn ôn lại hôm nay (chu kỳ 3 buổi) và 1 câu Chunk mới!`
         : 'Thông báo nhắc học hằng ngày của SuaSpeak đang hoạt động tốt!';
     setReminderBanner(msg);
-    if (typeof Notification !== 'undefined') {
-      if (Notification.permission === 'default') {
-        await Notification.requestPermission();
+    try {
+      if (typeof Notification !== 'undefined') {
+        if (Notification.permission === 'default') {
+          await Notification.requestPermission();
+        }
+        if (Notification.permission === 'granted') {
+          new Notification('SuaSpeak', { body: msg });
+        }
       }
-      if (Notification.permission === 'granted') {
-        new Notification('SuaSpeak', { body: msg });
-      }
+    } catch {
+      // Ignore Notification permission errors inside restricted iframes
     }
   };
 

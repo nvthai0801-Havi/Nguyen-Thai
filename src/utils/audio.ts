@@ -79,6 +79,10 @@ let activeAudioEl: HTMLAudioElement | null = null;
 let activeAudioResolve: (() => void) | null = null;
 let activeTtsAbort: AbortController | null = null;
 let activeSpeechTimer: ReturnType<typeof setInterval> | null = null;
+let activeKeepAliveTimer: ReturnType<typeof setInterval> | null = null;
+let activeSpeakDelayTimer: ReturnType<typeof setTimeout> | null = null;
+let activeUtterance: SpeechSynthesisUtterance | null = null;
+let lastSpeechCancelMs = 0;
 const ttsCache = new Map<string, string>();
 
 export function stopActiveAudio() {
@@ -86,12 +90,24 @@ export function stopActiveAudio() {
     activeTtsAbort.abort();
     activeTtsAbort = null;
   }
+  if (activeSpeakDelayTimer) {
+    clearTimeout(activeSpeakDelayTimer);
+    activeSpeakDelayTimer = null;
+  }
   if (activeSpeechTimer) {
     clearInterval(activeSpeechTimer);
     activeSpeechTimer = null;
   }
+  if (activeKeepAliveTimer) {
+    clearInterval(activeKeepAliveTimer);
+    activeKeepAliveTimer = null;
+  }
+  activeUtterance = null;
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
+      if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+        lastSpeechCancelMs = Date.now();
+      }
       window.speechSynthesis.cancel();
     } catch {
       // Ignore synthesis cancel errors
@@ -142,7 +158,7 @@ export async function resumeActiveAudio(playbackRate?: number): Promise<boolean>
 const VOICE_PREFS_KEY = 'suaspeak_voice_prefs';
 const LEGACY_VOICE_PREFS_KEY = 'echospeak_voice_prefs';
 
-export function getVoicePreferences(): { accent: VoiceAccent; gender: VoiceGender } {
+export function getVoicePreferences(): { accent: VoiceAccent; gender: VoiceGender; expressive: boolean } {
   try {
     const raw = localStorage.getItem(VOICE_PREFS_KEY) || localStorage.getItem(LEGACY_VOICE_PREFS_KEY);
     if (raw) {
@@ -150,19 +166,21 @@ export function getVoicePreferences(): { accent: VoiceAccent; gender: VoiceGende
       return {
         accent: parsed.accent === 'UK' ? 'UK' : 'US',
         gender: parsed.gender === 'male' ? 'male' : 'female',
+        expressive: parsed.expressive !== false,
       };
     }
   } catch {
     // Ignore storage access errors
   }
-  return { accent: 'US', gender: 'female' };
+  return { accent: 'US', gender: 'female', expressive: true };
 }
 
-export function setVoicePreferences(prefs: { accent?: VoiceAccent; gender?: VoiceGender }) {
+export function setVoicePreferences(prefs: { accent?: VoiceAccent; gender?: VoiceGender; expressive?: boolean }) {
   const current = getVoicePreferences();
   const next = {
     accent: prefs.accent ?? current.accent,
     gender: prefs.gender ?? current.gender,
+    expressive: prefs.expressive ?? current.expressive,
   };
   try {
     localStorage.setItem(VOICE_PREFS_KEY, JSON.stringify(next));
@@ -172,7 +190,11 @@ export function setVoicePreferences(prefs: { accent?: VoiceAccent; gender?: Voic
   return next;
 }
 
-export function getVoiceConfig(accent: VoiceAccent = 'US', gender: VoiceGender = 'female'): {
+export function getVoiceConfig(
+  accent: VoiceAccent = 'US',
+  gender: VoiceGender = 'female',
+  expressive = true,
+): {
   voiceName: string;
   style: string;
 } {
@@ -180,24 +202,32 @@ export function getVoiceConfig(accent: VoiceAccent = 'US', gender: VoiceGender =
     if (gender === 'male') {
       return {
         voiceName: 'Charon',
-        style: 'Clear, crisp standard British Received Pronunciation (UK English) male speaker with natural native intonation',
+        style: expressive
+          ? 'Warm, articulate British (UK English) male speaker with genuine conversational warmth, natural pauses, and expressive native intonation'
+          : 'Clear, steady standard British Received Pronunciation (UK English) male speaker with crisp articulation',
       };
     }
     return {
       voiceName: 'Zephyr',
-      style: 'Clear, crisp standard British Received Pronunciation (UK English) female speaker with natural native intonation',
+      style: expressive
+        ? 'Warm, expressive British (UK English) female speaker with friendly presence, lively natural cadence, and authentic emotional tone'
+        : 'Clear, steady standard British Received Pronunciation (UK English) female speaker with crisp articulation',
     };
   }
 
   if (gender === 'male') {
     return {
       voiceName: 'Puck',
-      style: 'Clear, crisp standard General American (US English) male speaker with natural native intonation',
+      style: expressive
+        ? 'Warm, charismatic American (US English) male speaker with relaxed conversational rhythm, genuine emotion, and natural vocal nuance'
+        : 'Clear, steady standard General American (US English) male speaker with crisp articulation',
     };
   }
   return {
     voiceName: 'Kore',
-    style: 'Clear, crisp standard General American (US English) female speaker with natural native intonation',
+    style: expressive
+      ? 'Warm, empathetic American (US English) female speaker with natural human phrasing, lively emotional inflection, and friendly presence'
+      : 'Clear, steady standard General American (US English) female speaker with crisp articulation',
   };
 }
 
@@ -218,10 +248,14 @@ function speakWithBrowserSpeech(
     }
 
     const synth = window.speechSynthesis;
-    try {
-      synth.cancel();
-    } catch {
-      // Ignore cancel error
+    const wasBusy = synth.speaking || synth.pending;
+    if (wasBusy) {
+      lastSpeechCancelMs = Date.now();
+      try {
+        synth.cancel();
+      } catch {
+        // Ignore cancel error
+      }
     }
 
     const utterance = new SpeechSynthesisUtterance(text);
@@ -240,8 +274,18 @@ function speakWithBrowserSpeech(
       const exactLangVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
       const anyEnglishVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
       const pool = exactLangVoices.length > 0 ? exactLangVoices : anyEnglishVoices;
-      const matched =
-        pool.find((v) => preferredHints.some((hint) => v.name.toLowerCase().includes(hint))) || pool[0];
+      const scored = [...pool].sort((a, b) => {
+        const scoreVoice = (v: SpeechSynthesisVoice) => {
+          const name = v.name.toLowerCase();
+          let s = 0;
+          if (name.includes('natural') || name.includes('neural') || name.includes('online')) s += 4;
+          if (name.includes('google')) s += 2;
+          if (preferredHints.some((hint) => name.includes(hint))) s += 3;
+          return s;
+        };
+        return scoreVoice(b) - scoreVoice(a);
+      });
+      const matched = scored[0];
       if (matched) {
         utterance.voice = matched;
       }
@@ -252,15 +296,32 @@ function speakWithBrowserSpeech(
     const startedAt = Date.now();
     let settled = false;
 
-    activeAudioResolve = () => {
-      if (settled) return;
-      settled = true;
+    const clearSpeechTimers = () => {
+      if (activeSpeakDelayTimer) {
+        clearTimeout(activeSpeakDelayTimer);
+        activeSpeakDelayTimer = null;
+      }
       if (activeSpeechTimer) {
         clearInterval(activeSpeechTimer);
         activeSpeechTimer = null;
       }
+      if (activeKeepAliveTimer) {
+        clearInterval(activeKeepAliveTimer);
+        activeKeepAliveTimer = null;
+      }
+      if (activeUtterance === utterance) {
+        activeUtterance = null;
+      }
+    };
+
+    const resolveHandler = () => {
+      if (settled) return;
+      settled = true;
+      clearSpeechTimers();
       resolve();
     };
+    activeAudioResolve = resolveHandler;
+    activeUtterance = utterance;
 
     if (options.onProgress) {
       activeSpeechTimer = setInterval(() => {
@@ -270,31 +331,61 @@ function speakWithBrowserSpeech(
       }, 90);
     }
 
+    // Chromium workaround: keep speechSynthesis from pausing/stalling mid-sentence on longer clips
+    activeKeepAliveTimer = setInterval(() => {
+      if (settled) return;
+      try {
+        if (synth.speaking && !synth.paused) {
+          synth.pause();
+          synth.resume();
+        }
+      } catch {
+        // Ignore keepalive errors
+      }
+    }, 10000);
+
     utterance.onend = () => {
       if (settled) return;
       settled = true;
-      if (activeSpeechTimer) {
-        clearInterval(activeSpeechTimer);
-        activeSpeechTimer = null;
-      }
+      clearSpeechTimers();
       options.onProgress?.(1);
       options.onEnd?.();
-      activeAudioResolve = null;
+      if (activeAudioResolve === resolveHandler) {
+        activeAudioResolve = null;
+      }
       resolve();
     };
 
     utterance.onerror = () => {
       if (settled) return;
       settled = true;
-      if (activeSpeechTimer) {
-        clearInterval(activeSpeechTimer);
-        activeSpeechTimer = null;
+      clearSpeechTimers();
+      if (activeAudioResolve === resolveHandler) {
+        activeAudioResolve = null;
       }
-      activeAudioResolve = null;
       resolve();
     };
 
-    synth.speak(utterance);
+    const msSinceCancel = Date.now() - lastSpeechCancelMs;
+    const delayMs = msSinceCancel < 75 ? Math.max(20, 75 - msSinceCancel) : 0;
+    const triggerSpeak = () => {
+      if (settled || activeUtterance !== utterance) return;
+      try {
+        if (synth.paused) synth.resume();
+        synth.speak(utterance);
+      } catch {
+        utterance.onerror?.(new Event('error') as SpeechSynthesisErrorEvent);
+      }
+    };
+
+    if (delayMs > 0) {
+      activeSpeakDelayTimer = setTimeout(() => {
+        activeSpeakDelayTimer = null;
+        triggerSpeak();
+      }, delayMs);
+    } else {
+      triggerSpeak();
+    }
   });
 }
 
@@ -305,6 +396,8 @@ export async function playTtsAudio(
     gender?: VoiceGender;
     voiceName?: string;
     style?: string;
+    emotion?: string;
+    expressive?: boolean;
     playbackRate?: number;
     onProgress?: (ratio: number) => void;
     onEnd?: () => void;
@@ -314,11 +407,14 @@ export async function playTtsAudio(
   const defaults = getVoicePreferences();
   const accent = options?.accent ?? defaults.accent;
   const gender = options?.gender ?? defaults.gender;
+  const expressive = options?.expressive ?? defaults.expressive;
   const playbackRate = options?.playbackRate ?? 1.0;
-  const resolved = getVoiceConfig(accent, gender);
+  const resolved = getVoiceConfig(accent, gender, expressive);
   const voiceName = options?.voiceName || resolved.voiceName;
   const style = options?.style || resolved.style;
-  const cacheKey = `${accent}:${gender}:${voiceName}:${text}`;
+  const emotion = options?.emotion;
+  const language = accent === 'UK' ? 'en-GB' : 'en-US';
+  const cacheKey = `${accent}:${gender}:${voiceName}:${expressive ? 'exp' : 'std'}:${style}:${emotion || ''}:${text}`;
 
   let audioBase64 = ttsCache.get(cacheKey);
   let shouldUseBrowserSpeech = false;
@@ -330,7 +426,7 @@ export async function playTtsAudio(
       const fetchRes = await fetch('/api/ai/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, voiceName, style }),
+        body: JSON.stringify({ text, voiceName, style, emotion, expressive, language }),
         signal: controller.signal,
       });
       const data = await fetchRes.json().catch(() => ({}));
@@ -449,6 +545,19 @@ interface SpeechRecognitionLike {
   abort: () => void;
 }
 
+let activeRecordingSession: RecordingSession | null = null;
+
+export function cancelActiveMicRecording(): void {
+  if (!activeRecordingSession) return;
+  const current = activeRecordingSession;
+  activeRecordingSession = null;
+  try {
+    current.cancel();
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 export async function startMicRecording(
   onLevel?: (level: number) => void,
   options?: { onTranscript?: (text: string) => void; lang?: string },
@@ -456,6 +565,8 @@ export async function startMicRecording(
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     throw new Error('Trình duyệt không hỗ trợ thu âm micro.');
   }
+
+  cancelActiveMicRecording();
 
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
@@ -577,9 +688,12 @@ export async function startMicRecording(
 
   recorder.start(150);
 
-  return {
+  const session: RecordingSession = {
     stop: () =>
       new Promise((resolve, reject) => {
+        if (activeRecordingSession === session) {
+          activeRecordingSession = null;
+        }
         const flushRecognition = () =>
           new Promise<void>((resDone) => {
             if (!recognition) {
@@ -648,6 +762,9 @@ export async function startMicRecording(
         }
       }),
     cancel: () => {
+      if (activeRecordingSession === session) {
+        activeRecordingSession = null;
+      }
       if (recognition) {
         try {
           recognition.abort();
@@ -662,6 +779,9 @@ export async function startMicRecording(
       cleanup();
     },
   };
+
+  activeRecordingSession = session;
+  return session;
 }
 
 export function parseMediaUrl(url: string): { sourceType: 'youtube' | 'spotify' | 'custom'; embedId: string } {

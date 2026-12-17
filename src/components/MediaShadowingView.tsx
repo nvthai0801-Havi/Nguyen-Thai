@@ -42,6 +42,7 @@ import {
 } from '../types';
 import {
   apiPost,
+  cancelActiveMicRecording,
   formatTimeDisplay,
   getVoicePreferences,
   parseMediaUrl,
@@ -58,6 +59,7 @@ import { ClickableTranscript } from './ClickableTranscript';
 import { CategoryArtwork, FeatureCardArtwork } from './MascotIllustrations';
 import { PronunciationResultPanel } from './PronunciationResultPanel';
 import { WaveformMeter } from './WaveformMeter';
+import { findCachedShadowingLesson } from '../utils/shadowingCache';
 
 interface YtPlayerInstance {
   playVideo: () => void;
@@ -403,6 +405,44 @@ function gradeDictationSentence(targetSentence: string, userAttempt: string): Di
   return { accuracy, words, userText: userAttempt.trim() };
 }
 
+function computeYoutubeSegmentStartSec(
+  lines: ShadowingLessonData['lines'],
+  lineIdx: number,
+  mode: 'shadowing' | 'dictation' | 'qa',
+): number {
+  const line = lines[lineIdx];
+  if (!line) return 0;
+  if (mode !== 'dictation') return line.startSec;
+  const prevLine = lineIdx > 0 ? lines[lineIdx - 1] : null;
+  const prevGap = prevLine ? Math.max(0, line.startSec - prevLine.endSec) : line.startSec;
+  return Math.max(0, Number((line.startSec - Math.min(0.12, prevGap * 0.5)).toFixed(2)));
+}
+
+function computeYoutubeSegmentStopSec(
+  lines: ShadowingLessonData['lines'],
+  lineIdx: number,
+  mode: 'shadowing' | 'dictation' | 'qa',
+): number {
+  const line = lines[lineIdx];
+  if (!line) return 0;
+  const nextLine = lines[lineIdx + 1];
+  if (!nextLine) {
+    return line.endSec + (mode === 'dictation' ? 0.65 : 0.45);
+  }
+  const gap = Math.max(0, nextLine.startSec - line.endSec);
+  if (mode === 'dictation') {
+    // Dictation isolates one sentence at a time: allow natural decay tail so the final word isn't clipped
+    if (gap >= 0.35) {
+      return line.endSec + Math.min(0.45, gap * 0.78);
+    }
+    return line.endSec + 0.24;
+  }
+  if (gap >= 0.25) {
+    return line.endSec + Math.min(0.28, gap * 0.65);
+  }
+  return line.endSec + 0.15;
+}
+
 export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
   lessons,
   initialPracticeTab,
@@ -491,6 +531,7 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
   const ytPrevMutedRef = useRef(false);
   const ytSegmentEndSecRef = useRef<number | null>(null);
   const ytSegmentLineIdxRef = useRef<number | null>(null);
+  const ytSeekGuardRef = useRef<{ targetStartSec: number; setAtMs: number; settled: boolean } | null>(null);
   const playbackTokenRef = useRef(0);
   const loopSentenceRef = useRef(false);
   const autoPausePerSentenceRef = useRef(true);
@@ -499,8 +540,10 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
   const speedRef = useRef<0.75 | 1.0 | 1.25>(1.0);
   const lineRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const activeLessonRef = useRef<ShadowingLessonData | null>(null);
+  const selectedLineIdxRef = useRef(0);
   const autoSyncedIdsRef = useRef<Set<string>>(new Set());
   activeLessonRef.current = activeLesson;
+  selectedLineIdxRef.current = selectedLineIdx;
 
   useEffect(() => {
     loopSentenceRef.current = loopSentence;
@@ -670,6 +713,14 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
                   suppressYtPausedEventRef.current = false;
                   return;
                 }
+                // Ignore transient PAUSED events emitted by YouTube while seeking to a new sentence segment
+                if (
+                  ytSeekGuardRef.current &&
+                  !ytSeekGuardRef.current.settled &&
+                  Date.now() - ytSeekGuardRef.current.setAtMs < 1000
+                ) {
+                  return;
+                }
                 if (!ytSyncingFromTtsRef.current) {
                   setSyncPlaying(false);
                   if (practiceTabRef.current === 'shadowing') {
@@ -678,9 +729,45 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
                 }
               } else if (ev.data === YT.PlayerState.ENDED) {
                 if (!ytSyncingFromTtsRef.current) {
+                  if (
+                    practiceTabRef.current === 'shadowing' &&
+                    loopSentenceRef.current &&
+                    activeLessonRef.current &&
+                    activeLessonRef.current.lines.length > 0
+                  ) {
+                    const segIdx =
+                      ytSegmentLineIdxRef.current !== null
+                        ? ytSegmentLineIdxRef.current
+                        : selectedLineIdxRef.current;
+                    const lineForSeg =
+                      activeLessonRef.current.lines[segIdx] || activeLessonRef.current.lines[0];
+                    if (lineForSeg) {
+                      ytSegmentLineIdxRef.current = segIdx;
+                      ytSegmentEndSecRef.current = computeYoutubeSegmentStopSec(
+                        activeLessonRef.current.lines,
+                        segIdx,
+                        'shadowing',
+                      );
+                      ytSeekGuardRef.current = {
+                        targetStartSec: lineForSeg.startSec,
+                        setAtMs: Date.now(),
+                        settled: false,
+                      };
+                      setSelectedLineIdx(segIdx);
+                      setCurrentTime(lineForSeg.startSec);
+                      try {
+                        ev.target.seekTo(lineForSeg.startSec, true);
+                        ev.target.playVideo();
+                      } catch {
+                        // Ignore transient player errors
+                      }
+                      return;
+                    }
+                  }
                   setSyncPlaying(false);
                   ytSegmentEndSecRef.current = null;
                   ytSegmentLineIdxRef.current = null;
+                  ytSeekGuardRef.current = null;
                   if (practiceTabRef.current === 'shadowing') {
                     setShadowingPaused(false);
                     setPausedAtSentenceEnd(false);
@@ -730,6 +817,25 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
         const ytTime = player.getCurrentTime();
         if (typeof ytTime !== 'number' || Number.isNaN(ytTime)) return;
 
+        // Wait until an asynchronous seekTo() finishes moving the playhead before enforcing segment end
+        const seekGuard = ytSeekGuardRef.current;
+        if (seekGuard && !seekGuard.settled) {
+          const pState = typeof player.getPlayerState === 'function' ? player.getPlayerState() : 1;
+          if (pState === window.YT?.PlayerState.BUFFERING || pState === -1) {
+            seekGuard.setAtMs = Date.now();
+            return;
+          }
+          const stopBound = ytSegmentEndSecRef.current;
+          const inSegmentRange =
+            ytTime >= Math.max(0, seekGuard.targetStartSec - 0.8) &&
+            (stopBound === null || ytTime < stopBound - 0.15);
+          if (inSegmentRange || Date.now() - seekGuard.setAtMs >= 1400) {
+            seekGuard.settled = true;
+          } else {
+            return;
+          }
+        }
+
         const matchIdx = activeLesson.lines.findIndex((l) => ytTime >= l.startSec && ytTime < l.endSec);
 
         // Ensure native YouTube play also honors autoPausePerSentence when enabled in Shadowing
@@ -742,16 +848,29 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
           matchIdx >= 0
         ) {
           ytSegmentLineIdxRef.current = matchIdx;
-          ytSegmentEndSecRef.current = activeLesson.lines[matchIdx].endSec;
+          ytSegmentEndSecRef.current = computeYoutubeSegmentStopSec(
+            activeLesson.lines,
+            matchIdx,
+            'shadowing',
+          );
         }
 
-        // If playing a single sentence segment on YouTube, either loop it (only in Shadowing) or pause cleanly at endSec
+        // If playing a single sentence segment on YouTube, either loop it (only in Shadowing) or pause cleanly after segment finishes
         if (!ytSyncingFromTtsRef.current && ytSegmentEndSecRef.current !== null) {
           const segIdx =
-            ytSegmentLineIdxRef.current !== null ? ytSegmentLineIdxRef.current : matchIdx >= 0 ? matchIdx : selectedLineIdx;
+            ytSegmentLineIdxRef.current !== null
+              ? ytSegmentLineIdxRef.current
+              : matchIdx >= 0
+                ? matchIdx
+                : selectedLineIdxRef.current;
           const lineForSeg = activeLesson.lines[segIdx];
-          if (ytTime >= ytSegmentEndSecRef.current - 0.03) {
+          if (ytTime >= ytSegmentEndSecRef.current) {
             if (practiceTabRef.current === 'shadowing' && loopSentenceRef.current && lineForSeg) {
+              ytSeekGuardRef.current = {
+                targetStartSec: lineForSeg.startSec,
+                setAtMs: Date.now(),
+                settled: false,
+              };
               player.seekTo(lineForSeg.startSec, true);
               if (segIdx >= 0) setSelectedLineIdx(segIdx);
               setCurrentTime(lineForSeg.startSec);
@@ -759,6 +878,7 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
             }
             ytSegmentEndSecRef.current = null;
             ytSegmentLineIdxRef.current = null;
+            ytSeekGuardRef.current = null;
             if (practiceTabRef.current === 'shadowing' && segIdx >= 0 && lineForSeg) {
               const endHoldSec = Math.max(lineForSeg.startSec, lineForSeg.endSec - 0.05);
               setSelectedLineIdx(segIdx);
@@ -780,16 +900,30 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
       } catch {
         // Ignore transient player state errors
       }
-    }, 100);
+    }, 80);
 
     return () => window.clearInterval(timer);
-  }, [isYoutubeLesson, ytReady, syncPlaying, activeLesson, selectedLineIdx]);
+  }, [isYoutubeLesson, ytReady, syncPlaying, activeLesson]);
 
-  // Cleanup audio & timers when leaving shadowing tab or switching lessons
+  // Cleanup audio, mic recording & playback state when leaving shadowing tab, switching lessons, or unmounting
   useEffect(() => {
     return () => {
       playbackTokenRef.current += 1;
       stopActiveAudio();
+      cancelActiveMicRecording();
+      ytSyncingFromTtsRef.current = false;
+      ytSegmentEndSecRef.current = null;
+      ytSegmentLineIdxRef.current = null;
+      ytSeekGuardRef.current = null;
+      pausedAtSentenceEndRef.current = false;
+      setSyncPlaying(false);
+      setTtsPlayingLine(false);
+      setShadowingPaused(false);
+      setPausedAtSentenceEnd(false);
+      setIsRecording(false);
+      setQaRecording(false);
+      setRecorderSession(null);
+      setMicLevel(0);
     };
   }, [activeLesson?.id, practiceTab]);
 
@@ -914,6 +1048,34 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
   ) => {
     setErrorMsg(null);
     setStatusMsg(null);
+
+    const existingInState = lessons.find(
+      (l) => l.sourceType === 'youtube' && l.embedId === video.videoId,
+    );
+    const cached = findCachedShadowingLesson(existingInState?.id, video.videoId);
+    const readyLesson =
+      existingInState?.fullSynced
+        ? existingInState
+        : cached?.fullSynced
+          ? {
+              ...(existingInState || cached),
+              lines:
+                cached.lines.length >= (existingInState?.lines.length || 0)
+                  ? cached.lines
+                  : existingInState!.lines,
+              fullSynced: true,
+              syncedAtMs: cached.syncedAtMs || existingInState?.syncedAtMs,
+            }
+          : null;
+
+    if (readyLesson) {
+      openLesson(readyLesson, targetTab);
+      setStatusMsg(
+        `Đã mở ngay ${readyLesson.lines.length} câu đã đồng bộ và lưu trước đó cho video này (không cần đồng bộ lại).`,
+      );
+      return;
+    }
+
     setCreatingVideoId(video.videoId);
     const catMeta = CURRICULUM_CATEGORIES.find((c) => c.id === categoryInput);
     const matchedPresetChannel = YOUTUBE_ENGLISH_CHANNELS.find((c) => c.id === activeChannelId);
@@ -931,26 +1093,40 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
       });
 
       const newLesson: ShadowingLessonData = {
-        id: `yt-${video.videoId}-${Date.now()}`,
-        title: res.lessonTitle || video.title,
-        categoryId: categoryInput,
-        categoryTitleVi: catMeta?.titleVi || 'Video YouTube',
-        descriptionVi: `Bài Shadowing & Dictation tạo trực tiếp từ video kênh ${
-          res.channelName || channelVideosResult?.channelTitle || matchedPresetChannel?.name || 'YouTube'
-        }.`,
-        imageUrl: video.thumbnail || `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`,
+        ...(existingInState || {}),
+        id: existingInState?.id || `yt-${video.videoId}`,
+        title: existingInState?.title || res.lessonTitle || video.title,
+        categoryId: existingInState?.categoryId || categoryInput,
+        categoryTitleVi: existingInState?.categoryTitleVi || catMeta?.titleVi || 'Video YouTube',
+        descriptionVi:
+          existingInState?.descriptionVi ||
+          `Bài Shadowing & Dictation trích xuất toàn bộ video kênh ${
+            res.channelName || channelVideosResult?.channelTitle || matchedPresetChannel?.name || 'YouTube'
+          }.`,
+        imageUrl:
+          existingInState?.imageUrl ||
+          video.thumbnail ||
+          `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`,
         sourceType: 'youtube',
-        sourceUrl: video.url,
+        sourceUrl: existingInState?.sourceUrl || video.url,
         embedId: video.videoId,
-        level: levelInput,
-        channelName: res.channelName || channelVideosResult?.channelTitle || matchedPresetChannel?.name,
-        channelHandle: matchedPresetChannel?.handle,
-        channelUrl: matchedPresetChannel?.url,
+        level: existingInState?.level || levelInput,
+        channelName:
+          existingInState?.channelName ||
+          res.channelName ||
+          channelVideosResult?.channelTitle ||
+          matchedPresetChannel?.name,
+        channelHandle: existingInState?.channelHandle || matchedPresetChannel?.handle,
+        channelUrl: existingInState?.channelUrl || matchedPresetChannel?.url,
         lines: res.lines,
+        fullSynced: true,
+        syncedAtMs: Date.now(),
       };
       await onSaveLesson(newLesson);
       openLesson(newLesson, targetTab);
-      setStatusMsg(`Đã tạo bài ${targetTab === 'dictation' ? 'Dictation' : 'Shadowing'} từ video YouTube.`);
+      setStatusMsg(
+        `Đã đồng bộ đủ ${res.lines.length} câu từ toàn bộ video và lưu lại cho các lần học sau.`,
+      );
     } catch (err) {
       setChannelFetchError(
         err instanceof Error ? err.message : 'Không thể tạo bài từ video YouTube này.',
@@ -970,6 +1146,7 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
     pausedAtSentenceEndRef.current = false;
     ytSegmentEndSecRef.current = null;
     ytSegmentLineIdxRef.current = null;
+    ytSeekGuardRef.current = null;
     if (ytPlayerRef.current && ytReady) {
       try {
         if (ytPlayerRef.current.getPlayerState() === window.YT?.PlayerState.PLAYING) {
@@ -991,9 +1168,37 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
 
   const openLesson = (lesson: ShadowingLessonData, initialTab: 'shadowing' | 'dictation' | 'qa' = 'shadowing') => {
     stopAllPlayback();
-    setActiveLesson(lesson);
+    const cached = findCachedShadowingLesson(lesson.id, lesson.embedId);
+    const stateMatch = lessons.find(
+      (l) =>
+        l.id === lesson.id ||
+        (lesson.sourceType === 'youtube' && Boolean(lesson.embedId) && l.embedId === lesson.embedId),
+    );
+    const bestCandidate =
+      cached &&
+      ((cached.fullSynced && !lesson.fullSynced) || cached.lines.length > lesson.lines.length)
+        ? cached
+        : stateMatch &&
+            ((stateMatch.fullSynced && !lesson.fullSynced) || stateMatch.lines.length > lesson.lines.length)
+          ? stateMatch
+          : null;
+
+    const effectiveLesson: ShadowingLessonData = bestCandidate
+      ? {
+          ...lesson,
+          lines:
+            bestCandidate.lines.length >= lesson.lines.length || bestCandidate.fullSynced
+              ? bestCandidate.lines
+              : lesson.lines,
+          channelName: bestCandidate.channelName || lesson.channelName,
+          fullSynced: Boolean(lesson.fullSynced || bestCandidate.fullSynced),
+          syncedAtMs: Math.max(lesson.syncedAtMs || 0, bestCandidate.syncedAtMs || 0) || undefined,
+        }
+      : lesson;
+
+    setActiveLesson(effectiveLesson);
     setPracticeTab(initialTab);
-    setCurrentTime(lesson.lines[0]?.startSec ?? 0);
+    setCurrentTime(effectiveLesson.lines[0]?.startSec ?? 0);
     setSelectedLineIdx(0);
     setFeedback(null);
     setRecordedAudioUrl(null);
@@ -1010,7 +1215,7 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
     setQaMessages([
       {
         role: 'ai',
-        text: `Chào bạn! Mình đã đọc kỹ nội dung bài "${lesson.title}" (${lesson.level}). Bạn muốn hỏi về nghĩa cụm từ hay dùng, cấu trúc ngữ pháp, hay mẹo phát âm/nối âm của câu nào?`,
+        text: `Chào bạn! Mình đã đọc kỹ nội dung bài "${effectiveLesson.title}" (${effectiveLesson.level}). Bạn muốn hỏi về nghĩa cụm từ hay dùng, cấu trúc ngữ pháp, hay mẹo phát âm/nối âm của câu nào?`,
         followUps: [
           'Giải thích các cụm từ hay và tự nhiên nhất trong bài này',
           'Câu nào dễ nghe nhầm khi luyện Dictation và mẹo nối âm?',
@@ -1021,13 +1226,13 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
     setStatusMsg(null);
 
     if (
-      lesson.sourceType === 'youtube' &&
-      lesson.embedId &&
-      lesson.lines.length <= 15 &&
-      !autoSyncedIdsRef.current.has(lesson.id)
+      effectiveLesson.sourceType === 'youtube' &&
+      effectiveLesson.embedId &&
+      !effectiveLesson.fullSynced &&
+      !autoSyncedIdsRef.current.has(effectiveLesson.id)
     ) {
-      autoSyncedIdsRef.current.add(lesson.id);
-      void syncFullVideoScriptForLesson(lesson, true);
+      autoSyncedIdsRef.current.add(effectiveLesson.id);
+      void syncFullVideoScriptForLesson(effectiveLesson, true);
     }
   };
 
@@ -1141,6 +1346,9 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
     const line = activeLesson.lines[lineIdx];
     if (!line) return;
 
+    const seekStartSec = computeYoutubeSegmentStartSec(activeLesson.lines, lineIdx, practiceTabRef.current);
+    const stopEndSec = computeYoutubeSegmentStopSec(activeLesson.lines, lineIdx, practiceTabRef.current);
+
     playbackTokenRef.current += 1;
     stopActiveAudio();
     setTtsPlayingLine(false);
@@ -1150,17 +1358,23 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
     setSelectedLineIdx(lineIdx);
     setCurrentTime(line.startSec);
     ytSegmentLineIdxRef.current = lineIdx;
-    ytSegmentEndSecRef.current = line.endSec;
+    ytSegmentEndSecRef.current = stopEndSec;
+    ytSeekGuardRef.current = {
+      targetStartSec: seekStartSec,
+      setAtMs: Date.now(),
+      settled: false,
+    };
 
     try {
       const player = ytPlayerRef.current;
       player.unMute();
       ytSyncingFromTtsRef.current = false;
       player.setPlaybackRate(overrideRate ?? speedRef.current);
-      player.seekTo(line.startSec, true);
+      player.seekTo(seekStartSec, true);
       player.playVideo();
       setSyncPlaying(true);
     } catch {
+      ytSeekGuardRef.current = null;
       // Fallback to AI voice + synced stage
       handlePlaySentenceWithVideoSync(lineIdx);
     }
@@ -1184,11 +1398,20 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
 
     if (stopAtLineEnd) {
       ytSegmentLineIdxRef.current = lineIdx;
-      ytSegmentEndSecRef.current = line.endSec;
+      ytSegmentEndSecRef.current = computeYoutubeSegmentStopSec(
+        activeLesson.lines,
+        lineIdx,
+        practiceTabRef.current,
+      );
     } else {
       ytSegmentLineIdxRef.current = null;
       ytSegmentEndSecRef.current = null;
     }
+    ytSeekGuardRef.current = {
+      targetStartSec: line.startSec,
+      setAtMs: Date.now(),
+      settled: false,
+    };
 
     try {
       const player = ytPlayerRef.current;
@@ -1198,6 +1421,7 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
       player.playVideo();
       setSyncPlaying(true);
     } catch {
+      ytSeekGuardRef.current = null;
       setErrorMsg('Không thể điều khiển trình phát YouTube, chuyển sang chế độ giọng AI.');
     }
   };
@@ -1361,7 +1585,11 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
           const line = activeLesson.lines[effectiveLineIdx];
           if (line && ytSegmentEndSecRef.current === null) {
             ytSegmentLineIdxRef.current = effectiveLineIdx;
-            ytSegmentEndSecRef.current = line.endSec;
+            ytSegmentEndSecRef.current = computeYoutubeSegmentStopSec(
+              activeLesson.lines,
+              effectiveLineIdx,
+              practiceTabRef.current,
+            );
           }
         } else {
           ytSegmentLineIdxRef.current = null;
@@ -1412,7 +1640,11 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
         const line = activeLesson.lines[effectiveLineIdx];
         if (line) {
           ytSegmentLineIdxRef.current = effectiveLineIdx;
-          ytSegmentEndSecRef.current = line.endSec;
+          ytSegmentEndSecRef.current = computeYoutubeSegmentStopSec(
+            activeLesson.lines,
+            effectiveLineIdx,
+            practiceTabRef.current,
+          );
         }
       } else if (!loopSentenceRef.current) {
         ytSegmentLineIdxRef.current = null;
@@ -1477,6 +1709,7 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
     if (isYoutubeLesson && ytReady && ytPlayerRef.current) {
       try {
         ytSegmentEndSecRef.current = null;
+        ytSeekGuardRef.current = null;
         ytPlayerRef.current.seekTo(clamped, true);
       } catch {
         // Ignore
@@ -1488,6 +1721,8 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
   };
 
   const handlePlaySentenceAudio = async (text: string, rate = speed) => {
+    stopAllPlayback();
+    const myToken = ++playbackTokenRef.current;
     setErrorMsg(null);
     setTtsPlayingLine(true);
     try {
@@ -1497,9 +1732,13 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
         playbackRate: rate,
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Không thể phát âm thanh mẫu.');
+      if (playbackTokenRef.current === myToken) {
+        setErrorMsg(err instanceof Error ? err.message : 'Không thể phát âm thanh mẫu.');
+      }
     } finally {
-      setTtsPlayingLine(false);
+      if (playbackTokenRef.current === myToken) {
+        setTtsPlayingLine(false);
+      }
     }
   };
 
@@ -1513,6 +1752,22 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
     }
 
     const parsed = parseMediaUrl(urlInput);
+    const existingYoutube =
+      parsed.sourceType === 'youtube' && parsed.embedId
+        ? lessons.find((l) => l.sourceType === 'youtube' && l.embedId === parsed.embedId) ||
+          findCachedShadowingLesson(undefined, parsed.embedId)
+        : null;
+
+    if (existingYoutube?.fullSynced && !rawTranscript.trim()) {
+      setUrlInput('');
+      setTitleInput('');
+      openLesson(existingYoutube, 'shadowing');
+      setStatusMsg(
+        `Video này đã được đồng bộ đủ ${existingYoutube.lines.length} câu và lưu sẵn — mở ngay không cần đồng bộ lại.`,
+      );
+      return;
+    }
+
     const catMeta = CURRICULUM_CATEGORIES.find((c) => c.id === categoryInput);
     setGenerating(true);
     try {
@@ -1523,6 +1778,7 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
       }>('/api/ai/shadowing-script', {
         title:
           titleInput.trim() ||
+          existingYoutube?.title ||
           (parsed.sourceType === 'spotify' ? 'Spotify English Podcast' : 'YouTube English Lesson'),
         sourceType: parsed.sourceType,
         sourceUrl: urlInput.trim(),
@@ -1531,33 +1787,44 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
       });
 
       const newLesson: ShadowingLessonData = {
-        id: `media-${Date.now()}`,
-        title: titleInput.trim() || res.lessonTitle,
-        categoryId: categoryInput,
-        categoryTitleVi: catMeta?.titleVi || 'Tạo từ liên kết',
+        ...(existingYoutube || {}),
+        id:
+          existingYoutube?.id ||
+          (parsed.sourceType === 'youtube' && parsed.embedId
+            ? `yt-${parsed.embedId}`
+            : `media-${Date.now()}`),
+        title: titleInput.trim() || existingYoutube?.title || res.lessonTitle,
+        categoryId: existingYoutube?.categoryId || categoryInput,
+        categoryTitleVi: existingYoutube?.categoryTitleVi || catMeta?.titleVi || 'Tạo từ liên kết',
         descriptionVi:
-          parsed.sourceType === 'custom'
+          existingYoutube?.descriptionVi ||
+          (parsed.sourceType === 'custom'
             ? 'Kịch bản luyện nói nhại & chính tả tùy chỉnh bằng AI.'
-            : `Bài học trích xuất từ liên kết ${parsed.sourceType === 'youtube' ? 'YouTube' : 'Spotify'}${
-                res.channelName ? ` · ${res.channelName}` : ''
-              }.`,
+            : `Bài học trích xuất toàn bộ nội dung từ ${
+                parsed.sourceType === 'youtube' ? 'YouTube' : 'Spotify'
+              }${res.channelName ? ` · ${res.channelName}` : ''}.`),
         imageUrl:
-          parsed.sourceType === 'youtube' && parsed.embedId
+          existingYoutube?.imageUrl ||
+          (parsed.sourceType === 'youtube' && parsed.embedId
             ? `https://i.ytimg.com/vi/${parsed.embedId}/hqdefault.jpg`
-            : getCategoryImage(categoryInput),
+            : getCategoryImage(categoryInput)),
         sourceType: parsed.sourceType,
-        sourceUrl: urlInput.trim(),
-        embedId: parsed.embedId,
-        level: levelInput,
-        channelName: res.channelName || undefined,
+        sourceUrl: urlInput.trim() || existingYoutube?.sourceUrl || '',
+        embedId: parsed.embedId || existingYoutube?.embedId || '',
+        level: existingYoutube?.level || levelInput,
+        channelName: res.channelName || existingYoutube?.channelName || undefined,
         lines: res.lines,
+        fullSynced: true,
+        syncedAtMs: Date.now(),
       };
       await onSaveLesson(newLesson);
       setUrlInput('');
       setTitleInput('');
       setRawTranscript('');
       openLesson(newLesson, 'shadowing');
-      setStatusMsg('Đã tạo bài Shadowing & Dictation mới và lưu vào thư viện của bạn.');
+      setStatusMsg(
+        `Đã đồng bộ đủ ${res.lines.length} câu từ toàn bộ nội dung và lưu lại cho các lần học sau.`,
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Không thể tạo bài Shadowing từ liên kết này.');
     } finally {
@@ -1626,6 +1893,7 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
     try {
       const videoUrl =
         targetLesson.sourceUrl || `https://www.youtube.com/watch?v=${targetLesson.embedId}`;
+      const knownDurationSec = ytDuration > 15 ? Math.round(ytDuration) : undefined;
       const res = await apiPost<{
         lessonTitle: string;
         channelName?: string;
@@ -1636,6 +1904,8 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
         sourceUrl: videoUrl,
         rawText: '',
         level: targetLesson.level,
+        videoDurationSec: knownDurationSec,
+        forceRefresh: !isAuto,
       });
 
       if (!res.lines || res.lines.length === 0) {
@@ -1645,20 +1915,23 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
         return;
       }
 
-      if (isAuto && res.lines.length <= targetLesson.lines.length) {
-        return;
-      }
+      const finalLines =
+        isAuto && res.lines.length < targetLesson.lines.length ? targetLesson.lines : res.lines;
 
       const updatedLesson: ShadowingLessonData = {
         ...targetLesson,
-        lines: res.lines,
+        lines: finalLines,
         channelName: res.channelName || targetLesson.channelName,
+        fullSynced: true,
+        syncedAtMs: Date.now(),
       };
       if (activeLessonRef.current?.id === targetLesson.id) {
         setActiveLesson(updatedLesson);
       }
       await onSaveLesson(updatedLesson);
-      setStatusMsg(`Đã tải đầy đủ ${res.lines.length} câu phụ đề từ toàn bộ video (không giới hạn số câu).`);
+      setStatusMsg(
+        `Đã đồng bộ đủ ${finalLines.length} câu từ toàn bộ video và lưu lại cho các lần học sau.`,
+      );
     } catch (err) {
       if (!isAuto) {
         setErrorMsg(err instanceof Error ? err.message : 'Không thể đồng bộ toàn bộ phụ đề video lúc này.');
@@ -2379,6 +2652,10 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                     {channelVideosResult.videos.map((vid) => {
                       const isBuilding = creatingVideoId === vid.videoId;
+                      const savedMatch =
+                        lessons.find((l) => l.sourceType === 'youtube' && l.embedId === vid.videoId) ||
+                        findCachedShadowingLesson(undefined, vid.videoId);
+                      const isAlreadyFullSynced = Boolean(savedMatch?.fullSynced);
                       return (
                         <div
                           key={vid.videoId}
@@ -2395,6 +2672,12 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
                               <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent" />
                             </div>
                             <div className="p-4 space-y-1.5">
+                              {isAlreadyFullSynced && (
+                                <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
+                                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Đã lưu đủ {savedMatch?.lines.length} câu</span>
+                                </div>
+                              )}
                               <h3 className="text-sm font-semibold text-[#243658] dark:text-slate-100 line-clamp-2">{vid.title}</h3>
                               {vid.descriptionSnippet && (
                                 <p className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2">{vid.descriptionSnippet}</p>
@@ -2409,7 +2692,11 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
                               disabled={creatingVideoId !== null}
                               className="flex-1 px-2.5 py-2 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-xs rounded-lg cursor-pointer disabled:opacity-50 whitespace-nowrap"
                             >
-                              {isBuilding ? 'Đang tạo bài...' : 'Tạo Shadowing'}
+                              {isBuilding
+                                ? 'Đang đồng bộ full video...'
+                                : isAlreadyFullSynced
+                                  ? 'Mở Shadowing đã lưu'
+                                  : 'Tạo Shadowing'}
                             </button>
                             <button
                               type="button"
@@ -2417,7 +2704,7 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
                               disabled={creatingVideoId !== null}
                               className="px-2.5 py-2 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-100 text-xs font-medium rounded-lg cursor-pointer disabled:opacity-50 whitespace-nowrap"
                             >
-                              Dictation
+                              {isAlreadyFullSynced ? 'Dictation đã lưu' : 'Dictation'}
                             </button>
                           </div>
                         </div>
@@ -2464,6 +2751,12 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
                           </span>
                           <span aria-hidden="true">·</span>
                           <span className="tabular-nums">{les.lines.length} câu</span>
+                          {les.fullSynced && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-emerald-700 dark:text-emerald-300 font-medium">Đã đồng bộ đủ</span>
+                            </>
+                          )}
                         </div>
                         {(les.channelHandle || les.channelName) && (
                           <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
@@ -2661,6 +2954,12 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
                         <span>{les.categoryTitleVi || 'Bài học Media'}</span>
                         <span aria-hidden="true">·</span>
                         <span className="tabular-nums">{les.lines.length} câu</span>
+                        {les.fullSynced && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-emerald-700 dark:text-emerald-300 font-medium">Đã đồng bộ đủ</span>
+                          </>
+                        )}
                       </div>
                       {les.sourceType === 'youtube' && (
                         <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
@@ -2748,6 +3047,15 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
               <span>{activeLesson.categoryTitleVi || 'Media Lesson'}</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">{activeLesson.lines.length} câu</span>
+              {activeLesson.fullSynced && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-emerald-700 dark:text-emerald-300 font-medium inline-flex items-center gap-1">
+                    <CheckCircle2 className="w-3 h-3" />
+                    Đã lưu đủ câu
+                  </span>
+                </>
+              )}
               {(activeLesson.channelHandle || activeLesson.channelName) && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -2775,7 +3083,11 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
                     title="Tải toàn bộ câu phụ đề đầy đủ từ video YouTube"
                   >
                     <RefreshCw className={`w-3 h-3 ${syncingFullVideo ? 'animate-spin' : ''}`} />
-                    {syncingFullVideo ? 'Đang lấy full phụ đề...' : 'Đồng bộ full câu từ video'}
+                    {syncingFullVideo
+                      ? 'Đang đồng bộ hết video...'
+                      : activeLesson.fullSynced
+                        ? 'Đồng bộ lại'
+                        : 'Đồng bộ full câu từ video'}
                   </button>
                 </>
               )}
@@ -2885,6 +3197,14 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
         <div className="flex items-center gap-2 text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-lg p-3">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{errorMsg}</span>
+        </div>
+      )}
+      {syncingFullVideo && (
+        <div className="flex items-center gap-2 text-xs text-sky-800 dark:text-sky-200 bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800/60 rounded-lg p-3">
+          <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />
+          <span>
+            Đang đồng bộ toàn bộ câu thoại trong video cho cả Shadowing &amp; Dictation... Kết quả sẽ được lưu lại để các lần sau mở ngay lập tức.
+          </span>
         </div>
       )}
       {statusMsg && (
@@ -3488,7 +3808,11 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
                         className="px-3 py-1.5 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 border border-sky-300 dark:border-sky-500/40 text-sky-700 dark:text-sky-300 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${syncingFullVideo ? 'animate-spin' : ''}`} />
-                        {syncingFullVideo ? 'Đang lấy toàn bộ câu video...' : 'Tải full câu trong video'}
+                        {syncingFullVideo
+                          ? 'Đang lấy toàn bộ câu video...'
+                          : activeLesson.fullSynced
+                            ? `Đã đồng bộ đủ ${activeLesson.lines.length} câu (Đồng bộ lại)`
+                            : 'Tải full câu trong video'}
                       </button>
                     </div>
                   </div>

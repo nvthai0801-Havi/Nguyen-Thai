@@ -62,6 +62,7 @@ export const ProgressHistoryLeaderboardView: React.FC<ProgressHistoryLeaderboard
   const [dailyGoal, setDailyGoal] = useState(userProfile?.dailyGoalMinutes ?? 15);
   const [savingSettings, setSavingSettings] = useState(false);
   const [savedNote, setSavedNote] = useState<string | null>(null);
+  const [reminderError, setReminderError] = useState<string | null>(null);
 
   React.useEffect(() => {
     if (userProfile) {
@@ -75,12 +76,21 @@ export const ProgressHistoryLeaderboardView: React.FC<ProgressHistoryLeaderboard
     e.preventDefault();
     setSavingSettings(true);
     setSavedNote(null);
+    setReminderError(null);
     try {
       if (reminderEnabled && typeof Notification !== 'undefined' && Notification.permission === 'default') {
-        await Notification.requestPermission();
+        try {
+          await Notification.requestPermission();
+        } catch {
+          // Ignore Notification permission rejection in embedded frames
+        }
       }
       await onUpdateReminder(reminderEnabled, reminderTime, dailyGoal);
       setSavedNote('Đã lưu cài đặt nhắc học hằng ngày.');
+    } catch (err) {
+      setReminderError(
+        err instanceof Error ? err.message : 'Không thể lưu cài đặt nhắc học. Vui lòng thử lại.',
+      );
     } finally {
       setSavingSettings(false);
     }
@@ -531,6 +541,12 @@ export const ProgressHistoryLeaderboardView: React.FC<ProgressHistoryLeaderboard
             <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300">
               <CheckCircle2 className="w-4 h-4" />
               <span>{savedNote}</span>
+            </div>
+          )}
+
+          {reminderError && (
+            <div className="flex items-center gap-2 text-xs text-rose-600 dark:text-rose-300">
+              <span>{reminderError}</span>
             </div>
           )}
 

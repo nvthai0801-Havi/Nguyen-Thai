@@ -204,7 +204,10 @@ service cloud.firestore {
           'uid', 'title', 'sourceType', 'sourceUrl', 'embedId', 'level', 'lines', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'title', 'sourceType', 'sourceUrl', 'embedId', 'level', 'lines', 'createdAt'
+          'uid', 'title', 'sourceType', 'sourceUrl', 'embedId', 'level',
+          'categoryId', 'categoryTitleVi', 'descriptionVi', 'imageUrl',
+          'channelName', 'channelHandle', 'channelUrl', 'fullSynced',
+          'lines', 'createdAt'
         ])
         && isValidId(data.uid)
         && data.uid == request.auth.uid
@@ -213,6 +216,14 @@ service cloud.firestore {
         && data.sourceUrl is string && data.sourceUrl.size() <= 500
         && data.embedId is string && data.embedId.size() <= 200
         && isValidLevel(data.level)
+        && (!('categoryId' in data) || (data.categoryId is string && data.categoryId.size() <= 64))
+        && (!('categoryTitleVi' in data) || (data.categoryTitleVi is string && data.categoryTitleVi.size() <= 100))
+        && (!('descriptionVi' in data) || (data.descriptionVi is string && data.descriptionVi.size() <= 400))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500))
+        && (!('channelName' in data) || (data.channelName is string && data.channelName.size() <= 120))
+        && (!('channelHandle' in data) || (data.channelHandle is string && data.channelHandle.size() <= 80))
+        && (!('channelUrl' in data) || (data.channelUrl is string && data.channelUrl.size() <= 300))
+        && (!('fullSynced' in data) || data.fullSynced is bool)
         && isValidBoundedList(data.lines, 2000)
         && data.lines.size() > 0 && data.lines[0] is map
         && data.createdAt is timestamp;
@@ -442,7 +453,10 @@ service cloud.firestore {
           && incoming().sourceType == existing().sourceType
           && incoming().sourceUrl == existing().sourceUrl
           && incoming().embedId == existing().embedId
-          && incoming().diff(existing()).affectedKeys().hasOnly(['lines', 'title']);
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'lines', 'title', 'fullSynced', 'categoryId', 'categoryTitleVi',
+            'descriptionVi', 'imageUrl', 'channelName', 'channelHandle', 'channelUrl'
+          ]);
         allow delete: if isValidId(userId) && isValidId(lessonId) && isOwner(userId);
       }
 

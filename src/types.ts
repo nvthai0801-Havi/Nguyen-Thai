@@ -107,6 +107,8 @@ export interface RoleplayTurn {
   turnScore?: number;
   coachingVi?: string;
   betterAlternativeEn?: string;
+  phase?: 'dialogue_qa' | 'free_roleplay';
+  voiceStyle?: string;
 }
 
 export interface RoleplayMistake {
@@ -210,6 +212,8 @@ export interface ShadowingLessonData {
   embedId: string;
   level: CefrLevel;
   lines: MediaSubtitleLine[];
+  fullSynced?: boolean;
+  syncedAtMs?: number;
 }
 
 export interface DictionaryResult {
