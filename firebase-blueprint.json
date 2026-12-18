@@ -153,12 +153,12 @@
     },
     "SavedWord": {
       "title": "SavedWord",
-      "description": "Saved word or conversational chunk from the quick dictionary.",
+      "description": "Saved word, conversational chunk, or sample dialogue line from the dictionary and roleplay views.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "word": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "ipa": { "type": "string", "maxLength": 160 },
+        "word": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "ipa": { "type": "string", "maxLength": 500 },
         "partOfSpeech": { "type": "string", "maxLength": 60 },
         "meaningVi": { "type": "string", "minLength": 1, "maxLength": 500 },
         "exampleEn": { "type": "string", "maxLength": 500 },

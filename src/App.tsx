@@ -85,6 +85,7 @@ import {
 import { scheduleVocabSrs } from './utils/vocabSrs';
 
 const GUEST_VOCAB_SRS_STORAGE_KEY = 'suaspeak_vocab_srs_v1';
+const GUEST_SAVED_WORDS_STORAGE_KEY = 'suaspeak_saved_words_v1';
 
 function loadGuestVocabSrs(): Record<string, VocabSrsRecord> {
   try {
@@ -97,6 +98,17 @@ function loadGuestVocabSrs(): Record<string, VocabSrsRecord> {
   }
 }
 
+function loadGuestSavedWords(): SavedWordRecord[] {
+  try {
+    const raw = localStorage.getItem(GUEST_SAVED_WORDS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SavedWordRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/);
   if (parts.length >= 2) {
@@ -106,7 +118,17 @@ function getInitials(name: string): string {
 }
 
 function makeDocKey(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || `doc_${Date.now()}`;
+  const sanitized = raw.replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (sanitized.length <= 120 && raw.length <= 120) {
+    return sanitized || `doc_${Date.now()}`;
+  }
+  let hash = 5381;
+  for (let i = 0; i < raw.length; i += 1) {
+    hash = ((hash << 5) + hash + raw.charCodeAt(i)) >>> 0;
+  }
+  const suffix = hash.toString(36);
+  const prefix = sanitized.slice(0, Math.max(1, 118 - suffix.length));
+  return `${prefix}_${suffix}` || `doc_${suffix}`;
 }
 
 export default function App() {
@@ -183,7 +205,7 @@ export default function App() {
   const [translationProgress, setTranslationProgress] = useState<TranslationProgressRecord[]>([]);
   const [mistakeReviews, setMistakeReviews] = useState<MistakeReviewRecord[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntryData[]>([]);
-  const [savedWords, setSavedWords] = useState<SavedWordRecord[]>([]);
+  const [savedWords, setSavedWords] = useState<SavedWordRecord[]>(() => loadGuestSavedWords());
   const [vocabProgressMap, setVocabProgressMap] = useState<Record<string, VocabSrsRecord>>(() =>
     loadGuestVocabSrs(),
   );
@@ -222,7 +244,7 @@ export default function App() {
         setLessonProgress([]);
         setTranslationProgress([]);
         setMistakeReviews([]);
-        setSavedWords([]);
+        setSavedWords(loadGuestSavedWords());
         setVocabProgressMap(loadGuestVocabSrs());
         setReflexTopics(PRESET_REFLEX_TOPICS);
         setShadowingLessons(
@@ -1282,22 +1304,33 @@ export default function App() {
   };
 
   const handleSaveWord = async (entry: Omit<SavedWordRecord, 'id'>) => {
-    const cleanWord = (entry.word || '').trim().slice(0, 120);
+    const cleanWord = (entry.word || '').trim().slice(0, 500);
     if (!cleanWord) return;
     const docId = makeDocKey(cleanWord.toLowerCase());
     const normalizedEntry: Omit<SavedWordRecord, 'id'> = {
       word: cleanWord,
-      ipa: (entry.ipa || '').slice(0, 160),
+      ipa: (entry.ipa || '').slice(0, 500),
       partOfSpeech: (entry.partOfSpeech || 'phrase').slice(0, 60),
       meaningVi: (entry.meaningVi || cleanWord).trim().slice(0, 500) || cleanWord,
       exampleEn: (entry.exampleEn || '').slice(0, 500),
       exampleVi: (entry.exampleVi || '').slice(0, 500),
     };
     if (!user) {
-      setSavedWords((prev) => [{ ...normalizedEntry, id: docId }, ...prev.filter((w) => w.id !== docId)]);
+      setSavedWords((prev) => {
+        const next = [
+          { ...normalizedEntry, id: docId },
+          ...prev.filter((w) => w.id !== docId && w.word.trim().toLowerCase() !== cleanWord.toLowerCase()),
+        ];
+        try {
+          localStorage.setItem(GUEST_SAVED_WORDS_STORAGE_KEY, JSON.stringify(next.slice(0, 500)));
+        } catch {
+          // ignore localStorage quota
+        }
+        return next;
+      });
       return;
     }
-    if (savedWords.some((w) => w.id === docId)) {
+    if (savedWords.some((w) => w.id === docId || w.word.trim().toLowerCase() === cleanWord.toLowerCase())) {
       return;
     }
     try {
@@ -1317,7 +1350,17 @@ export default function App() {
   };
 
   const handleDeleteWord = async (id: string) => {
-    setSavedWords((prev) => prev.filter((w) => w.id !== id));
+    setSavedWords((prev) => {
+      const next = prev.filter((w) => w.id !== id);
+      if (!user) {
+        try {
+          localStorage.setItem(GUEST_SAVED_WORDS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+      }
+      return next;
+    });
     if (!user) return;
     try {
       await deleteDoc(doc(db, `users/${user.uid}/savedWords`, id));
@@ -1962,6 +2005,7 @@ export default function App() {
                 recommendedLevel={userProfile?.estimatedLevel || dailyLevel}
                 preferredCategories={userProfile?.preferredCategories || []}
                 lessonProgress={lessonProgress}
+                savedWords={savedWords}
                 languageMode={languageMode}
                 onChangeLanguageMode={handleChangeLanguageMode}
                 onSaveWord={handleSaveWord}
@@ -1993,11 +2037,13 @@ export default function App() {
               <ScenariosView
                 scenarios={allScenarios}
                 initialScenarioId={selectedScenarioId}
+                savedWords={savedWords}
                 languageMode={languageMode}
                 onChangeLanguageMode={handleChangeLanguageMode}
                 onCreateCustomScenario={handleCreateCustomScenario}
                 onSaveCompletedSession={handleSaveCompletedSession}
                 onSaveMistake={handleSaveMistake}
+                onSaveWord={handleSaveWord}
                 onLookupWord={openDictionaryForWord}
               />
             )}

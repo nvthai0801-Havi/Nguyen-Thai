@@ -42,6 +42,7 @@ import {
 } from '../types';
 import {
   apiPost,
+  buildLineSpeechStyle,
   cancelActiveMicRecording,
   formatTimeDisplay,
   getVoicePreferences,
@@ -49,6 +50,7 @@ import {
   pauseActiveAudio,
   playCompletionChime,
   playTtsAudio,
+  prefetchTtsClips,
   RecordingSession,
   resumeActiveAudio,
   setVoicePreferences,
@@ -567,6 +569,41 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
       }
     }
   }, [speed, ytReady]);
+
+  useEffect(() => {
+    if (!activeLesson || !activeLesson.lines || activeLesson.lines.length === 0) return;
+    const controller = new AbortController();
+    const lines = activeLesson.lines;
+    const start = Math.max(0, Math.min(selectedLineIdx, lines.length - 1));
+    const ordered = [...lines.slice(start), ...lines.slice(0, start)].slice(0, 16);
+    const items = ordered.map((l) => {
+      const speechMeta = buildLineSpeechStyle(
+        { en: l.en },
+        {
+          accent: voiceAccent,
+          gender: voiceGender,
+          expressive: true,
+          contextTitle: activeLesson.title,
+        },
+      );
+      return {
+        text: l.en,
+        gender: voiceGender,
+        expressive: true,
+        style: speechMeta.style,
+        emotion: speechMeta.emotion,
+      };
+    });
+    void prefetchTtsClips(items, {
+      accent: voiceAccent,
+      gender: voiceGender,
+      expressive: true,
+      allowAi: true,
+      batchSize: 4,
+      signal: controller.signal,
+    });
+    return () => controller.abort();
+  }, [activeLesson?.id, selectedLineIdx, voiceAccent, voiceGender]);
 
   // Mic & Shadowing Pronunciation
   const [isRecording, setIsRecording] = useState(false);
@@ -1294,9 +1331,21 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
             // Ignore
           }
         }
+        const speechMeta = buildLineSpeechStyle(
+          { en: line.en },
+          {
+            accent: voiceAccent,
+            gender: voiceGender,
+            expressive: true,
+            contextTitle: activeLesson.title,
+          },
+        );
         await playTtsAudio(line.en, {
           accent: voiceAccent,
           gender: voiceGender,
+          style: speechMeta.style,
+          emotion: speechMeta.emotion,
+          expressive: true,
           playbackRate: speedRef.current,
           onProgress: (ratio) => {
             if (playbackTokenRef.current !== myToken) return;
@@ -1448,9 +1497,21 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
         setSelectedLineIdx(i);
         setCurrentTime(line.startSec);
 
+        const speechMeta = buildLineSpeechStyle(
+          { en: line.en },
+          {
+            accent: voiceAccent,
+            gender: voiceGender,
+            expressive: true,
+            contextTitle: activeLesson.title,
+          },
+        );
         await playTtsAudio(line.en, {
           accent: voiceAccent,
           gender: voiceGender,
+          style: speechMeta.style,
+          emotion: speechMeta.emotion,
+          expressive: true,
           playbackRate: speedRef.current,
           onProgress: (ratio) => {
             if (playbackTokenRef.current !== myToken) return;
@@ -1726,9 +1787,21 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
     setErrorMsg(null);
     setTtsPlayingLine(true);
     try {
+      const speechMeta = buildLineSpeechStyle(
+        { en: text },
+        {
+          accent: voiceAccent,
+          gender: voiceGender,
+          expressive: true,
+          contextTitle: activeLesson?.title,
+        },
+      );
       await playTtsAudio(text, {
         accent: voiceAccent,
         gender: voiceGender,
+        style: speechMeta.style,
+        emotion: speechMeta.emotion,
+        expressive: true,
         playbackRate: rate,
       });
     } catch (err) {

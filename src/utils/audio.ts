@@ -86,7 +86,7 @@ let lastSpeechCancelMs = 0;
 const ttsCache = new Map<string, string>();
 const ttsInflightMap = new Map<string, Promise<string | null>>();
 
-const TTS_IDB_NAME = 'suaspeak_tts_audio_db';
+const TTS_IDB_NAME = 'suaspeak_tts_audio_db_v3';
 const TTS_IDB_STORE = 'clips';
 let ttsIdbPromise: Promise<IDBDatabase | null> | null = null;
 
@@ -297,6 +297,45 @@ export function getVoiceConfig(
   };
 }
 
+export function buildLineSpeechStyle(
+  line: { speaker?: string; en: string },
+  options: {
+    accent: VoiceAccent;
+    gender: VoiceGender;
+    expressive: boolean;
+    contextTitle?: string;
+  },
+): { style: string; emotion?: string } {
+  const base = getVoiceConfig(options.accent, options.gender, options.expressive).style;
+  if (!options.expressive) {
+    return { style: base };
+  }
+
+  const text = (line.en || '').trim();
+  const lower = text.toLowerCase();
+  const speaker = (line.speaker || '').trim();
+  let emotion = 'warm conversational presence';
+
+  if (text.includes('!') && /\b(great|awesome|wonderful|love|amazing|congratulations|fantastic|perfect|glad|happy|welcome)\b/.test(lower)) {
+    emotion = 'genuine enthusiasm and bright friendliness';
+  } else if (/\b(sorry|apologize|apologies|afraid|unfortunately|excuse me|pardon|trouble|problem|late|delay|missed)\b/.test(lower)) {
+    emotion = 'sincere empathy and gentle politeness';
+  } else if (text.includes('?')) {
+    emotion = 'warm curiosity and natural conversational engagement';
+  } else if (/^(hi|hello|good morning|good afternoon|good evening|welcome|thank|thanks)\b/.test(lower)) {
+    emotion = 'warm hospitality and natural smile';
+  } else if (/^(well,|oh,|actually,|sure,|of course|alright|honestly,)/.test(lower)) {
+    emotion = 'relaxed spontaneous thoughtfulness';
+  }
+
+  const rolePart = speaker ? ` Acting naturally as ${speaker}` : '';
+  const contextPart = options.contextTitle ? ` in a real-life "${options.contextTitle}" scene` : '';
+  return {
+    style: `${base}.${rolePart}${contextPart}, speaking spontaneously with expressive emotion and organic conversational pacing`,
+    emotion,
+  };
+}
+
 function speakWithBrowserSpeech(
   text: string,
   options: {
@@ -476,7 +515,7 @@ function resolveTtsParams(
   const emotion = options?.emotion;
   const language = accent === 'UK' ? 'en-GB' : 'en-US';
   const cleanText = text.trim();
-  const cacheKey = `${accent}:${gender}:${voiceName}:${expressive ? 'exp' : 'std'}:${style}:${emotion || ''}:${cleanText}`;
+  const cacheKey = `${accent}:${gender}:${voiceName}:${expressive ? 'exp' : 'std'}:${cleanText}`;
   return { accent, gender, expressive, voiceName, style, emotion, language, cleanText, cacheKey };
 }
 
@@ -515,8 +554,8 @@ async function resolveCachedOrFetchTts(params: ReturnType<typeof resolveTtsParam
           expressive: params.expressive,
           language: params.language,
         }),
-        signal: !params.expressive && typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
-          ? AbortSignal.timeout(4800)
+        signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
+          ? AbortSignal.timeout(params.expressive ? 24000 : 9000)
           : undefined,
       });
       const data = await fetchRes.json().catch(() => ({}));
@@ -540,7 +579,16 @@ async function resolveCachedOrFetchTts(params: ReturnType<typeof resolveTtsParam
 }
 
 export async function prefetchTtsClips(
-  texts: Array<string | { text: string; style?: string }>,
+  texts: Array<
+    | string
+    | {
+        text: string;
+        style?: string;
+        emotion?: string;
+        gender?: VoiceGender;
+        expressive?: boolean;
+      }
+  >,
   options?: {
     accent?: VoiceAccent;
     gender?: VoiceGender;
@@ -563,13 +611,18 @@ export async function prefetchTtsClips(
   for (const raw of texts) {
     const text = typeof raw === 'string' ? raw : raw.text;
     const style = typeof raw === 'string' ? undefined : raw.style;
+    const emotion = typeof raw === 'string' ? undefined : raw.emotion;
+    const gender = typeof raw === 'string' ? options?.gender : raw.gender ?? options?.gender;
+    const expressive =
+      typeof raw === 'string' ? (options?.expressive ?? false) : (raw.expressive ?? options?.expressive ?? false);
     const clean = text?.trim();
     if (!clean) continue;
     const params = resolveTtsParams(clean, {
       accent: options?.accent,
-      gender: options?.gender,
-      expressive: options?.expressive ?? false,
+      gender,
+      expressive,
       style,
+      emotion,
     });
     if (seen.has(params.cacheKey)) continue;
     seen.add(params.cacheKey);
@@ -592,7 +645,8 @@ export async function prefetchTtsClips(
     uncached.push(p);
   }
 
-  const batchSize = Math.max(1, Math.min(10, options?.batchSize ?? 6));
+  const defaultBatch = options?.expressive ? 3 : 6;
+  const batchSize = Math.max(1, Math.min(10, options?.batchSize ?? defaultBatch));
   for (let i = 0; i < uncached.length; i += batchSize) {
     if (options?.signal?.aborted) return;
     const chunk = uncached.slice(i, i + batchSize).filter((p) => !ttsCache.has(p.cacheKey) && !ttsInflightMap.has(p.cacheKey));
@@ -610,6 +664,7 @@ export async function prefetchTtsClips(
       const resp = await fetch('/api/ai/tts/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: options?.signal,
         body: JSON.stringify({
           allowAi: options?.allowAi === true,
           items: chunk.map((c) => ({
@@ -1020,3 +1075,37 @@ export function parseMediaUrl(url: string): { sourceType: 'youtube' | 'spotify' 
 
   return { sourceType: 'custom', embedId: '' };
 }
+
+export interface SampleAudioSyncStatus {
+  running: boolean;
+  scope: string;
+  currentTitle: string;
+  total: number;
+  synced: number;
+  pending: number;
+  scenarios: { total: number; synced: number };
+  topics: { total: number; synced: number };
+  lastSyncedAt: number | null;
+  lastError: string | null;
+}
+
+export async function fetchSampleAudioSyncStatus(scope = 'all'): Promise<SampleAudioSyncStatus | null> {
+  try {
+    const resp = await fetch(`/api/ai/tts/sync-status?scope=${encodeURIComponent(scope)}`);
+    if (!resp.ok) return null;
+    return (await resp.json()) as SampleAudioSyncStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function triggerSampleAudioSync(
+  scope: 'scenarios' | 'topics' | 'shadowing' | 'all' = 'all',
+): Promise<SampleAudioSyncStatus | null> {
+  try {
+    return await apiPost<SampleAudioSyncStatus>('/api/ai/tts/sync-samples', { scope });
+  } catch {
+    return null;
+  }
+}
+

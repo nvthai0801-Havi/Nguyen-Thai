@@ -104,6 +104,8 @@ export interface RoleplayTurn {
   roleName: string;
   text: string;
   translationVi?: string;
+  ipa?: string;
+  focusPhoneme?: string;
   turnScore?: number;
   coachingVi?: string;
   betterAlternativeEn?: string;

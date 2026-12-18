@@ -6,7 +6,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, Modality, ThinkingLevel, Type } from '@google/genai';
 
 dotenv.config();
 
@@ -17,6 +17,17 @@ const PORT = Number(process.env.PORT || 3000);
 
 // Audio transcription and TTS require v1beta (SDK 3.0+ defaults to v1).
 const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY || '',
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+// Live API (BidiGenerateContent) requires v1beta as well.
+const liveAi = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY || '',
   apiVersion: 'v1beta',
   httpOptions: {
@@ -1297,6 +1308,8 @@ Start STEP 2A (In-Character Q&A about the Sample Dialogue):
         roleplayPhase = 'free_roleplay',
         sampleDialogue = [],
         dialogueQaTurnsCount = 0,
+        expectedUserLine = '',
+        expectedUserLineVi = '',
       } = req.body ?? {};
 
       const hasAudio = typeof audioBase64 === 'string' && audioBase64.trim().length > 64;
@@ -1319,7 +1332,7 @@ Start STEP 2A (In-Character Q&A about the Sample Dialogue):
 
       const sampleDialogueSummary = Array.isArray(sampleDialogue)
         ? sampleDialogue
-            .slice(0, 18)
+            .slice(0, 24)
             .map((l: { speaker?: string; en?: string }, idx: number) => `${idx + 1}. ${l.speaker || 'Speaker'}: ${l.en || ''}`)
             .filter((s: string) => s.trim().length > 4)
             .join('\n')
@@ -1334,17 +1347,33 @@ Start STEP 2A (In-Character Q&A about the Sample Dialogue):
         ? `Transcribe what the user just said in the audio as userTranscript${speechHint ? ` (browser speech recognition hint: "${speechHint}" — trust the audio first, use hint if faint)` : ''}. Never return an empty userTranscript if speech is audible.`
         : `The user just said/typed: "${typedText || speechHint}". Use this as userTranscript.`;
 
+      const cleanExpectedLine = typeof expectedUserLine === 'string' ? expectedUserLine.trim() : '';
+      const cleanExpectedLineVi = typeof expectedUserLineVi === 'string' ? expectedUserLineVi.trim() : '';
+
       const phaseInstruction =
-        roleplayPhase === 'dialogue_qa' && sampleDialogueSummary
-          ? `CURRENT PHASE — STEP 2A: IN-CHARACTER Q&A ABOUT THE SAMPLE DIALOGUE:
+        roleplayPhase === 'dialogue_qa' && cleanExpectedLine
+          ? `CURRENT PHASE — STEP 2A: SCRIPTED CHARACTER ROLEPLAY USING THE SAMPLE DIALOGUE:
+Full Sample Dialogue:
+${sampleDialogueSummary}
+
+Target character line that ${userRole} was supposed to say in this turn:
+"${cleanExpectedLine}"${cleanExpectedLineVi ? ` (Meaning: ${cleanExpectedLineVi})` : ''}
+
+Rules for Step 2A (Character Script Roleplay):
+- Stay in character as ${aiRole} interacting with ${userRole}.
+- Compare the user's spoken/typed response against the target character line "${cleanExpectedLine}" (accept natural minor phrasing variants if meaning and tone fit ${userRole}, and gently point out missed key words or pronunciation/grammar issues in coachingVi).
+- Set "betterAlternativeEn" to the exact sample dialogue line "${cleanExpectedLine}" (or a polished version if the user paraphrased cleanly).
+- Keep "aiReplyEn" as a very brief natural reaction (max 1 short sentence) matching the character ${aiRole} (the client UI will automatically play the exact next scripted character line from the sample dialogue).
+- Set readyForFreeRoleplay: false.`
+          : roleplayPhase === 'dialogue_qa' && sampleDialogueSummary
+            ? `CURRENT PHASE — STEP 2A: IN-CHARACTER SAMPLE DIALOGUE ROLEPLAY:
 Reference Stage 1 Sample Dialogue:
 ${sampleDialogueSummary}
 
 Rules for Step 2A:
-- Stay 100% in character as ${aiRole} talking with ${userRole}.
-- Answer any question ${userRole} asks about what happened, intentions, choices, or phrasing in the Sample Dialogue above accurately and naturally.
-- If ${userRole} answered your question about the dialogue, respond warmly in character (confirming or gently clarifying based on the dialogue), and ask 1 crisp follow-up question about another detail in the dialogue—OR if they have already completed ${Number(dialogueQaTurnsCount) + 1} >= 2 solid exchanges about the dialogue, invite them toward free roleplay & set readyForFreeRoleplay: true.`
-          : `${sampleDialogueSummary ? `Background Sample Dialogue already practiced:\n${sampleDialogueSummary}\n\n` : ''}CURRENT PHASE — STEP 2B: OPEN-ENDED AI ROLEPLAY & LIVE Q&A:
+- Stay 100% in character as ${aiRole} talking with ${userRole} following the sample dialogue flow above.
+- If they have already completed ${Number(dialogueQaTurnsCount) + 1} >= 2 solid exchanges, invite them toward free roleplay & set readyForFreeRoleplay: true.`
+            : `${sampleDialogueSummary ? `Background Sample Dialogue already practiced:\n${sampleDialogueSummary}\n\n` : ''}CURRENT PHASE — STEP 2B: OPEN-ENDED AI ROLEPLAY & LIVE Q&A:
 - Continue seamlessly in character as ${aiRole} in a lively, realistic back-and-forth Q&A and roleplay beyond the sample script.
 - React with authentic human emotion, answer ${userRole}'s questions thoroughly yet concisely, and keep the conversation moving naturally. Set readyForFreeRoleplay: false.`;
 
@@ -1791,23 +1820,42 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
     }
   });
 
-  // 7. Expressive & Fast Gemini Text-to-Speech + Ultra-Fast Dictionary Audio (~45ms) with Disk + LRU Cache & In-Flight Dedup
+  // 7. Expressive & Fast Gemini Text-to-Speech + Live Native Audio Expressive Engine + Persistent Disk Cache
   const ttsAudioCache = new Map<string, string>();
   const ttsInflightMap = new Map<string, Promise<string | null>>();
   const ttsLiteCallMs: number[] = [];
   const ttsExpCallMs: number[] = [];
   let ttsLiteCooldownUntilMs = 0;
   let ttsExpCooldownUntilMs = 0;
-  const ttsDiskCacheDir = path.join(os.tmpdir(), 'suaspeak-tts-cache-v1');
+  let activeInteractiveTtsCount = 0;
+
+  let ttsDiskCacheDir = path.join(process.cwd(), '.tts-audio-cache');
   try {
     fs.mkdirSync(ttsDiskCacheDir, { recursive: true });
+    const probePath = path.join(ttsDiskCacheDir, '.write-probe');
+    fs.writeFileSync(probePath, 'ok');
+    fs.unlinkSync(probePath);
   } catch {
-    // Ignore disk cache mkdir errors
+    ttsDiskCacheDir = path.join(os.tmpdir(), 'suaspeak-tts-cache-v3');
+    try {
+      fs.mkdirSync(ttsDiskCacheDir, { recursive: true });
+    } catch {
+      // Ignore disk cache mkdir errors
+    }
   }
 
   function getTtsDiskFilePath(cacheKey: string): string {
     const hash = crypto.createHash('sha1').update(cacheKey).digest('hex');
     return path.join(ttsDiskCacheDir, `${hash}.b64`);
+  }
+
+  function hasTtsCacheSync(cacheKey: string): boolean {
+    if (ttsAudioCache.has(cacheKey)) return true;
+    try {
+      return fs.existsSync(getTtsDiskFilePath(cacheKey));
+    } catch {
+      return false;
+    }
   }
 
   function readTtsCache(cacheKey: string): string | null {
@@ -1822,7 +1870,7 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
       if (fs.existsSync(fp)) {
         const diskData = fs.readFileSync(fp, 'utf8').trim();
         if (diskData) {
-          if (ttsAudioCache.size >= 1200) {
+          if (ttsAudioCache.size >= 800) {
             const oldestKey = ttsAudioCache.keys().next().value;
             if (oldestKey) ttsAudioCache.delete(oldestKey);
           }
@@ -1837,7 +1885,7 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
   }
 
   function writeTtsCache(cacheKey: string, base64Audio: string): void {
-    if (ttsAudioCache.size >= 1200) {
+    if (ttsAudioCache.size >= 800) {
       const oldestKey = ttsAudioCache.keys().next().value;
       if (oldestKey) ttsAudioCache.delete(oldestKey);
     }
@@ -1847,6 +1895,161 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
       fs.writeFile(fp, base64Audio, 'utf8', () => {});
     } catch {
       // Ignore disk cache write errors
+    }
+  }
+
+  function pcm24kToWavBase64(pcmBuf: Buffer): string {
+    const header = Buffer.alloc(44);
+    const sampleRate = 24000;
+    const channels = 1;
+    const bitsPerSample = 16;
+    const byteRate = (sampleRate * channels * bitsPerSample) / 8;
+    const blockAlign = (channels * bitsPerSample) / 8;
+
+    header.write('RIFF', 0);
+    header.writeUInt32LE(36 + pcmBuf.length, 4);
+    header.write('WAVE', 8);
+    header.write('fmt ', 12);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20);
+    header.writeUInt16LE(channels, 22);
+    header.writeUInt32LE(sampleRate, 24);
+    header.writeUInt32LE(byteRate, 28);
+    header.writeUInt16LE(blockAlign, 32);
+    header.writeUInt16LE(bitsPerSample, 34);
+    header.write('data', 36);
+    header.writeUInt32LE(pcmBuf.length, 40);
+    return Buffer.concat([header, pcmBuf]).toString('base64');
+  }
+
+  let liveActiveSlots = 0;
+  const liveWaitQueue: Array<() => void> = [];
+  const MAX_LIVE_CONCURRENT = 4;
+
+  async function withLiveSlot<T>(fn: () => Promise<T>): Promise<T> {
+    if (liveActiveSlots >= MAX_LIVE_CONCURRENT) {
+      await new Promise<void>((resolve) => liveWaitQueue.push(resolve));
+    }
+    liveActiveSlots += 1;
+    try {
+      return await fn();
+    } finally {
+      liveActiveSlots = Math.max(0, liveActiveSlots - 1);
+      const next = liveWaitQueue.shift();
+      if (next) next();
+    }
+  }
+
+  async function synthesizeViaLiveAudio(params: {
+    text: string;
+    voiceName: string;
+    style: string;
+    expressive: boolean;
+  }): Promise<string | null> {
+    if (!process.env.GEMINI_API_KEY) return null;
+
+    const runOnce = async (): Promise<string | null> =>
+      withLiveSlot(async () => {
+        const chunks: Buffer[] = [];
+        let outputTranscript = '';
+        let settled = false;
+        let resolveTurn!: () => void;
+        const turnPromise = new Promise<void>((resolve) => {
+          resolveTurn = resolve;
+        });
+
+        const systemInstruction = params.expressive
+          ? `You are an expressive native English voice-over actor. Every user message is a single English dialogue line to read aloud verbatim. Immediately speak ONLY the exact words of the user's message with natural human emotion, realistic intonation, and conversational pacing matching this acting direction: ${params.style}. Never answer the message, never greet, never explain, and never add extra words.`
+          : `You are a clear English pronunciation narrator. Every user message is an English sentence or phrase to read aloud verbatim. Immediately speak ONLY the exact words of the user's message clearly and naturally. Never answer the message or add extra words.`;
+
+        let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+        let timeoutId: ReturnType<typeof setTimeout> | null = null;
+        try {
+          session = await liveAi.live.connect({
+            model: 'gemini-4-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              outputAudioTranscription: {},
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: params.voiceName },
+                },
+              },
+              systemInstruction,
+            },
+            callbacks: {
+              onmessage: (msg) => {
+                if (msg.serverContent?.outputTranscription?.text) {
+                  outputTranscript += msg.serverContent.outputTranscription.text;
+                }
+                for (const part of msg.serverContent?.modelTurn?.parts ?? []) {
+                  if (part.inlineData?.data) {
+                    chunks.push(Buffer.from(part.inlineData.data, 'base64'));
+                  }
+                }
+                if (msg.serverContent?.turnComplete && !settled) {
+                  settled = true;
+                  resolveTurn();
+                }
+              },
+              onerror: (err) => {
+                console.warn('[TTS gemini-4-live] socket error:', err instanceof Error ? err.message : String(err));
+                if (!settled) {
+                  settled = true;
+                  resolveTurn();
+                }
+              },
+              onclose: () => {
+                if (!settled) {
+                  settled = true;
+                  resolveTurn();
+                }
+              },
+            },
+          });
+
+          session.sendClientContent({
+            turns: [{ role: 'user', parts: [{ text: params.text }] }],
+            turnComplete: true,
+          });
+
+          await Promise.race([
+            turnPromise,
+            new Promise<void>((resolve) => {
+              timeoutId = setTimeout(resolve, 11500);
+            }),
+          ]);
+        } finally {
+          if (timeoutId) clearTimeout(timeoutId);
+          try {
+            session?.close();
+          } catch {
+            // Ignore live session close error
+          }
+        }
+
+        const pcm = Buffer.concat(chunks);
+        if (pcm.length < 4800) {
+          return null;
+        }
+        const cleanedTranscript = outputTranscript.trim();
+        if (
+          cleanedTranscript &&
+          /\b(i must output|here is the sentence|acting direction|as an ai|vocal tone)\b/i.test(cleanedTranscript)
+        ) {
+          return null;
+        }
+        return pcm24kToWavBase64(pcm);
+      });
+
+    try {
+      const first = await runOnce();
+      if (first) return first;
+      return await runOnce();
+    } catch (err) {
+      console.warn('[TTS gemini-4-live] failed:', err instanceof Error ? err.message.slice(0, 160) : String(err));
+      return null;
     }
   }
 
@@ -1904,10 +2107,67 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
   function parseCooldownMs(err: unknown): number {
     const msg = err instanceof Error ? err.message : String(err || '');
     if (msg.includes('per day') || /\d+h\d+m/i.test(msg)) {
-      return 30 * 60 * 1000;
+      return 60 * 60 * 1000;
     }
     const retryMatch = msg.match(/retry in\s+(\d+(?:\.\d+)?)s/i);
-    return retryMatch ? Math.min(120000, Math.max(10000, Math.ceil(Number(retryMatch[1])) * 1000)) : 20000;
+    return retryMatch ? Math.min(120000, Math.max(8000, Math.ceil(Number(retryMatch[1])) * 1000)) : 20000;
+  }
+
+  function inferExpressiveDeliveryCue(text: string): string {
+    const lower = text.trim().toLowerCase();
+    const cues: string[] = [];
+    if (text.includes('!')) {
+      cues.push('genuine enthusiasm, bright smile in the voice, and lively emotional energy');
+    }
+    if (text.includes('?')) {
+      cues.push('authentic conversational curiosity with a natural rising question inflection');
+    }
+    if (/\b(sorry|apologize|apologies|afraid|unfortunately|excuse me|pardon|worry|problem)\b/.test(lower)) {
+      cues.push('sincere, gentle, empathetic warmth');
+    } else if (/\b(welcome|hi|hello|good morning|good afternoon|great|awesome|wonderful|love|glad|happy|pleasure|thank)\b/.test(lower)) {
+      cues.push('warm, friendly, welcoming expression');
+    }
+    if (/^(well,|oh,|actually,|hmm|you know|sure,|of course|alright|okay)/.test(lower)) {
+      cues.push('natural conversational beat and relaxed human phrasing');
+    }
+    return cues.length > 0
+      ? cues.join('; ')
+      : 'warm conversational flow, natural pauses between clauses, and expressive human intonation';
+  }
+
+  function buildDeterministicTtsParams(params: {
+    text: string;
+    voiceName?: string;
+    style?: string;
+    emotion?: string;
+    expressive?: boolean;
+    language?: string;
+  }) {
+    const cleanText = params.text.trim().slice(0, 1400);
+    const resolvedLang: 'en-US' | 'en-GB' = params.language === 'en-GB' ? 'en-GB' : 'en-US';
+    const resolvedVoice = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'].includes(String(params.voiceName))
+      ? String(params.voiceName)
+      : 'Kore';
+    const expressive = params.expressive !== false;
+    const isSingleVocabWord = /^[a-zA-Z'-]{2,40}$/.test(cleanText);
+    const baseStyle =
+      typeof params.style === 'string' && params.style.trim()
+        ? params.style.trim()
+        : expressive
+          ? 'Warm, engaging, genuinely human native speaker in real-life dialogue'
+          : 'Clear, natural native English pronunciation, crisp and pleasant';
+    const emotionCue =
+      typeof params.emotion === 'string' && params.emotion.trim() ? `, conveying ${params.emotion.trim()}` : '';
+    const expressiveCue = expressive ? inferExpressiveDeliveryCue(cleanText) : '';
+    const effectiveStyle = !expressive
+      ? `${baseStyle}${emotionCue}`
+      : `${baseStyle}${emotionCue}. Perform with ${expressiveCue}. Express real human feeling, subtle breath and micro-pauses, varied pitch contour, and lively conversational rhythm—never flat, monotone, or robotic.`;
+
+    const cacheKey = isSingleVocabWord && !expressive
+      ? `v3:dict:${resolvedLang}:${cleanText.toLowerCase()}`
+      : `v3:${resolvedVoice}:${resolvedLang}:${expressive ? 'exp' : 'std'}:${cleanText}`;
+
+    return { cleanText, resolvedLang, resolvedVoice, expressive, isSingleVocabWord, effectiveStyle, cacheKey };
   }
 
   async function synthesizeTtsAudio(params: {
@@ -1918,32 +2178,14 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
     expressive?: boolean;
     language?: string;
     allowAi?: boolean;
+    isInteractive?: boolean;
   }): Promise<{ audioBase64: string | null; mimeType?: string; useBrowserTts?: boolean }> {
-    const cleanText = params.text.trim().slice(0, 1400);
-    if (!cleanText) return { audioBase64: null, useBrowserTts: true };
+    const resolved = buildDeterministicTtsParams(params);
+    if (!resolved.cleanText) return { audioBase64: null, useBrowserTts: true };
 
-    const resolvedLang = params.language === 'en-GB' ? 'en-GB' : 'en-US';
-    const resolvedVoice = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'].includes(String(params.voiceName))
-      ? String(params.voiceName)
-      : 'Kore';
-    const expressive = params.expressive !== false;
+    const { cleanText, resolvedLang, resolvedVoice, expressive, isSingleVocabWord, effectiveStyle, cacheKey } = resolved;
     const allowAi = params.allowAi !== false;
-    const isSingleVocabWord = /^[a-zA-Z'-]{2,40}$/.test(cleanText);
-    const baseStyle =
-      typeof params.style === 'string' && params.style.trim()
-        ? params.style.trim()
-        : expressive
-          ? 'Warm, engaging, genuinely human native speaker with natural conversational cadence'
-          : 'Clear, natural native English pronunciation, crisp and pleasant';
-    const emotionCue =
-      typeof params.emotion === 'string' && params.emotion.trim() ? `, conveying ${params.emotion.trim()}` : '';
-    const effectiveStyle = !expressive
-      ? `${baseStyle}${emotionCue}`
-      : `${baseStyle}${emotionCue}. Speak like a real human in natural conversation with authentic emotion, organic pauses, warm resonance, and lively intonation—never robotic or flat.`;
 
-    const cacheKey = isSingleVocabWord && !expressive
-      ? `dict:${resolvedLang}:${cleanText.toLowerCase()}`
-      : `${resolvedVoice}:${resolvedLang}:${expressive ? 'exp' : 'std'}:${effectiveStyle}:${cleanText}`;
     const cached = readTtsCache(cacheKey);
     if (cached) {
       return { audioBase64: cached, mimeType: cached.startsWith('UklGR') ? 'audio/wav' : 'audio/mpeg' };
@@ -1958,95 +2200,121 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
     }
 
     const runPromise = (async (): Promise<string | null> => {
-      // Fast studio dictionary MP3 path for single English vocabulary words (~45ms, zero AI quota!)
-      if (!expressive && isSingleVocabWord) {
-        const dictB64 = await fetchDictionaryAudioBase64(cleanText, resolvedLang);
-        if (dictB64) {
-          writeTtsCache(cacheKey, dictB64);
-          return dictB64;
+      if (params.isInteractive) activeInteractiveTtsCount += 1;
+      try {
+        // Fast studio dictionary MP3 path for single English vocabulary words (~45ms, zero AI quota!)
+        if (!expressive && isSingleVocabWord) {
+          const dictB64 = await fetchDictionaryAudioBase64(cleanText, resolvedLang);
+          if (dictB64) {
+            writeTtsCache(cacheKey, dictB64);
+            return dictB64;
+          }
         }
-      }
 
-      if (!allowAi || !process.env.GEMINI_API_KEY) {
-        return null;
-      }
+        if (!allowAi || !process.env.GEMINI_API_KEY) {
+          return null;
+        }
 
-      const now = Date.now();
-      while (ttsLiteCallMs.length > 0 && now - ttsLiteCallMs[0] > 62000) ttsLiteCallMs.shift();
-      while (ttsExpCallMs.length > 0 && now - ttsExpCallMs[0] > 62000) ttsExpCallMs.shift();
+        const now = Date.now();
+        while (ttsLiteCallMs.length > 0 && now - ttsLiteCallMs[0] > 62000) ttsLiteCallMs.shift();
+        while (ttsExpCallMs.length > 0 && now - ttsExpCallMs[0] > 62000) ttsExpCallMs.shift();
 
-      const candidateModels: string[] = [];
-      if (expressive) {
-        if (now >= ttsExpCooldownUntilMs && ttsExpCallMs.length < 36) candidateModels.push('gemini-3.8-flash-tts');
-        if (now >= ttsLiteCooldownUntilMs && ttsLiteCallMs.length < 60) candidateModels.push('gemini-3.8-flash-lite-tts');
-      } else {
-        if (now >= ttsLiteCooldownUntilMs && ttsLiteCallMs.length < 60) candidateModels.push('gemini-3.8-flash-lite-tts');
-        if (now >= ttsExpCooldownUntilMs && ttsExpCallMs.length < 36) candidateModels.push('gemini-3.8-flash-tts');
-      }
+        const candidateModels: string[] = [];
+        if (expressive) {
+          if (now >= ttsExpCooldownUntilMs && ttsExpCallMs.length < 36) candidateModels.push('gemini-3.8-flash-tts');
+          if (now >= ttsLiteCooldownUntilMs && ttsLiteCallMs.length < 60) candidateModels.push('gemini-3.8-flash-lite-tts');
+        } else {
+          if (now >= ttsLiteCooldownUntilMs && ttsLiteCallMs.length < 60) candidateModels.push('gemini-3.8-flash-lite-tts');
+          if (now >= ttsExpCooldownUntilMs && ttsExpCallMs.length < 36) candidateModels.push('gemini-3.8-flash-tts');
+        }
 
-      if (candidateModels.length === 0) {
-        return null;
-      }
+        let base64Audio: string | undefined;
+        for (const ttsModel of candidateModels) {
+          const callStart = Date.now();
+          if (ttsModel === 'gemini-3.8-flash-lite-tts') ttsLiteCallMs.push(callStart);
+          else ttsExpCallMs.push(callStart);
 
-      let base64Audio: string | undefined;
-      for (const ttsModel of candidateModels) {
-        const callStart = Date.now();
-        if (ttsModel === 'gemini-3.8-flash-lite-tts') ttsLiteCallMs.push(callStart);
-        else ttsExpCallMs.push(callStart);
+          const timeoutMs = ttsModel === 'gemini-3.8-flash-lite-tts' ? 7500 : 6500;
 
-        try {
-          const interaction = await withTimeout(
-            audioAi.interactions.create({
-              model: ttsModel,
-              input: [
-                {
-                  type: 'text',
-                  text: cleanText,
-                  annotations: [
+          try {
+            const interaction = await withTimeout(
+              audioAi.interactions.create({
+                model: ttsModel,
+                input: [
+                  {
+                    type: 'text',
+                    text: cleanText,
+                    annotations: [
+                      {
+                        type: 'speech_metadata',
+                        style: effectiveStyle,
+                      },
+                    ],
+                  },
+                ],
+                response_format: { type: 'audio' },
+                generation_config: {
+                  speech_config: [
                     {
-                      type: 'speech_metadata',
-                      style: effectiveStyle,
+                      language: resolvedLang,
+                      voice: resolvedVoice,
                     },
                   ],
                 },
-              ],
-              response_format: { type: 'audio' },
-              generation_config: {
-                speech_config: [
-                  {
-                    language: resolvedLang,
-                    voice: resolvedVoice,
-                  },
-                ],
-              },
-              store: false,
-            }),
-            ttsModel === 'gemini-3.8-flash-lite-tts' ? 4500 : expressive ? 16000 : 6000,
-          );
-          base64Audio = interaction.output_audio?.data;
-          if (base64Audio) break;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err || '');
-          const isTimeoutOrRateLimit = isRetryableAiError(err) || msg.toLowerCase().includes('timeout');
-          if (isTimeoutOrRateLimit) {
-            const cooldownMs = msg.toLowerCase().includes('timeout') ? 5 * 60 * 1000 : parseCooldownMs(err);
-            if (ttsModel === 'gemini-3.8-flash-lite-tts') {
-              ttsLiteCooldownUntilMs = Date.now() + cooldownMs;
-            } else {
-              ttsExpCooldownUntilMs = Date.now() + cooldownMs;
+                store: false,
+              }),
+              timeoutMs,
+            );
+            base64Audio = interaction.output_audio?.data;
+            if (base64Audio) break;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err || '');
+            const isRateLimit = msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
+            const isTimeout = msg.toLowerCase().includes('timeout');
+            console.warn(`[TTS ${ttsModel}] fallback triggered:`, msg.slice(0, 180));
+            if (isRateLimit) {
+              const cooldownMs = parseCooldownMs(err);
+              if (ttsModel === 'gemini-3.8-flash-lite-tts') {
+                ttsLiteCooldownUntilMs = Date.now() + cooldownMs;
+              } else {
+                ttsExpCooldownUntilMs = Date.now() + cooldownMs;
+              }
+            } else if (isTimeout) {
+              // @google/genai SDK retries 429 internally for ~32s before rejecting; cool down model immediately so gemini-4-live takes over with 0ms wait
+              const timeoutCooldownMs = 15 * 60 * 1000;
+              if (ttsModel === 'gemini-3.8-flash-lite-tts') {
+                ttsLiteCooldownUntilMs = Date.now() + timeoutCooldownMs;
+              } else {
+                ttsExpCooldownUntilMs = Date.now() + timeoutCooldownMs;
+              }
             }
-          } else if (ttsModel === candidateModels[candidateModels.length - 1]) {
-            throw err;
           }
         }
-      }
 
-      if (!base64Audio) {
-        return null;
-      }
+        // High-naturalness Gemini 4 Live Audio expressive synthesizer (immune to 10-RPD flash-tts free tier cap!)
+        if (!base64Audio) {
+          const liveWavB64 = await synthesizeViaLiveAudio({
+            text: cleanText,
+            voiceName: resolvedVoice,
+            style: effectiveStyle,
+            expressive,
+          });
+          if (liveWavB64) {
+            base64Audio = liveWavB64;
+          }
+        }
 
-      writeTtsCache(cacheKey, base64Audio);
-      return base64Audio;
+        if (!base64Audio) {
+          return null;
+        }
+
+        writeTtsCache(cacheKey, base64Audio);
+        return base64Audio;
+      } finally {
+        if (params.isInteractive) {
+          activeInteractiveTtsCount = Math.max(0, activeInteractiveTtsCount - 1);
+        }
+      }
     })();
 
     ttsInflightMap.set(cacheKey, runPromise);
@@ -2069,7 +2337,16 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
         return res.status(400).json({ error: 'Thiếu văn bản để đọc.' });
       }
 
-      const result = await synthesizeTtsAudio({ text, voiceName, style, emotion, expressive, language, allowAi: true });
+      const result = await synthesizeTtsAudio({
+        text,
+        voiceName,
+        style,
+        emotion,
+        expressive,
+        language,
+        allowAi: true,
+        isInteractive: true,
+      });
       if (!result.audioBase64) {
         return res.json({ audioBase64: null, useBrowserTts: true });
       }
@@ -2082,18 +2359,21 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
   app.post('/api/ai/tts/batch', async (req: Request, res: Response) => {
     try {
       const allowAi = req.body?.allowAi === true;
-      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
-      const items = rawItems
-        .filter((it: unknown): it is {
-          id?: string;
-          text: string;
-          voiceName?: string;
-          style?: string;
-          emotion?: string;
-          expressive?: boolean;
-          language?: string;
-        } => Boolean(it && typeof it === 'object' && typeof (it as { text?: unknown }).text === 'string' && (it as { text: string }).text.trim()))
-        .slice(0, 12);
+      type BatchTtsItem = {
+        id?: string;
+        text: string;
+        voiceName?: string;
+        style?: string;
+        emotion?: string;
+        expressive?: boolean;
+        language?: string;
+      };
+      const rawItems: unknown[] = Array.isArray(req.body?.items) ? req.body.items : [];
+      const items: BatchTtsItem[] = rawItems
+        .filter((it: unknown): it is BatchTtsItem =>
+          Boolean(it && typeof it === 'object' && typeof (it as { text?: unknown }).text === 'string' && (it as { text: string }).text.trim()),
+        )
+        .slice(0, 24);
 
       if (items.length === 0) {
         return res.json({ results: [] });
@@ -2101,7 +2381,8 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
 
       const results: Array<{ id: string; text: string; audioBase64: string | null }> = new Array(items.length);
       let cursor = 0;
-      const concurrency = Math.min(6, items.length);
+      const hasExpressiveItems = items.some((it) => it.expressive === true);
+      const concurrency = Math.min(hasExpressiveItems ? 4 : 6, items.length);
 
       const workers = Array.from({ length: concurrency }, async () => {
         while (cursor < items.length) {
@@ -2117,6 +2398,7 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
               expressive: item.expressive ?? false,
               language: item.language,
               allowAi,
+              isInteractive: true,
             });
             results[idx] = {
               id: typeof item.id === 'string' ? item.id : item.text,
@@ -2137,6 +2419,231 @@ Estimate CEFR level ("A1" | "A2" | "B1" | "B2" | "C1"), score (0-100), and provi
       return res.json({ results });
     } catch (err) {
       sendAiError(res, err, 'Lỗi chuẩn bị sẵn giọng đọc.');
+    }
+  });
+
+  // 7b. Background Sample-Lesson Expressive Audio Sync Worker & Status Endpoints
+  type SampleSyncTask = {
+    text: string;
+    voiceName: string;
+    language: 'en-US' | 'en-GB';
+    expressive: boolean;
+    style: string;
+    cacheKey: string;
+    lessonTitle: string;
+    group: 'scenarios' | 'topics' | 'shadowing';
+  };
+
+  let cachedSampleCatalog: SampleSyncTask[] | null = null;
+  const sampleSyncState: {
+    running: boolean;
+    scope: string;
+    currentTitle: string;
+    lastSyncedAt: number | null;
+    lastError: string | null;
+  } = {
+    running: false,
+    scope: 'scenarios',
+    currentTitle: '',
+    lastSyncedAt: null,
+    lastError: null,
+  };
+
+  function inferVoiceForLine(speaker: string | undefined, idx: number): string {
+    const s = (speaker || '').toLowerCase();
+    if (/(^|\b)(mark|john|david|alex|tom|kevin|brian|michael|peter|daniel|ryan|sam|james|robert|waiter|driver|officer|boss|manager|engineer)\b/.test(s)) {
+      return 'Puck';
+    }
+    if (/(^|\b)(emma|sarah|anna|lisa|maria|claire|lucy|vanessa|emily|sophia|rachel|waitress|barista|receptionist|cashier|nurse)\b/.test(s)) {
+      return 'Kore';
+    }
+    return idx % 2 === 0 ? 'Kore' : 'Puck';
+  }
+
+  async function loadSampleSyncCatalog(): Promise<SampleSyncTask[]> {
+    if (cachedSampleCatalog) return cachedSampleCatalog;
+    const tasks: SampleSyncTask[] = [];
+    const seenKeys = new Set<string>();
+
+    const pushLine = (
+      text: string,
+      speaker: string | undefined,
+      idx: number,
+      lessonTitle: string,
+      group: 'scenarios' | 'topics' | 'shadowing',
+    ) => {
+      const clean = (text || '').trim();
+      if (!clean) return;
+      const voiceName = inferVoiceForLine(speaker, idx);
+      const style = `Warm, expressive native speaker acting naturally as ${speaker || 'Speaker'} in "${lessonTitle}"`;
+      const resolved = buildDeterministicTtsParams({
+        text: clean,
+        voiceName,
+        style,
+        expressive: true,
+        language: 'en-US',
+      });
+      if (seenKeys.has(resolved.cacheKey)) return;
+      seenKeys.add(resolved.cacheKey);
+      tasks.push({
+        text: resolved.cleanText,
+        voiceName: resolved.resolvedVoice,
+        language: resolved.resolvedLang,
+        expressive: true,
+        style,
+        cacheKey: resolved.cacheKey,
+        lessonTitle,
+        group,
+      });
+    };
+
+    try {
+      const [{ PRESET_SCENARIOS, PRESET_SHADOWING_LESSONS }, { ALL_STANDARD_TOPIC_LESSONS }, { CURATED_STRUCTURED_LESSONS }] =
+        await Promise.all([
+          import('./src/data/presets'),
+          import('./src/data/lessons/index'),
+          import('./src/data/curriculum'),
+        ]);
+
+      for (const sc of PRESET_SCENARIOS) {
+        for (let i = 0; i < (sc.shadowingLines || []).length; i += 1) {
+          const ln = sc.shadowingLines[i];
+          pushLine(ln.en, ln.speaker, i, sc.titleVi || sc.title, 'scenarios');
+        }
+      }
+
+      for (const lesson of Object.values(CURATED_STRUCTURED_LESSONS)) {
+        for (let i = 0; i < (lesson.dialogue || []).length; i += 1) {
+          const ln = lesson.dialogue[i];
+          pushLine(ln.en, ln.speaker, i, lesson.titleVi || lesson.titleEn, 'topics');
+        }
+      }
+
+      for (const [topicId, topicLevels] of Object.entries(ALL_STANDARD_TOPIC_LESSONS)) {
+        for (const [lvl, lesson] of Object.entries(topicLevels)) {
+          for (let i = 0; i < (lesson.dialogue || []).length; i += 1) {
+            const ln = lesson.dialogue[i];
+            pushLine(ln.en, ln.speaker, i, `${topicId} (${lvl})`, 'topics');
+          }
+        }
+      }
+
+      for (const sh of PRESET_SHADOWING_LESSONS) {
+        for (let i = 0; i < (sh.lines || []).length; i += 1) {
+          const ln = sh.lines[i];
+          pushLine(ln.en, undefined, i, sh.title, 'shadowing');
+        }
+      }
+    } catch (err) {
+      console.warn('[TTS Sample Sync] catalog load skipped:', err instanceof Error ? err.message : String(err));
+    }
+
+    cachedSampleCatalog = tasks;
+    return tasks;
+  }
+
+  async function computeSampleSyncProgress(scope = 'all') {
+    const catalog = await loadSampleSyncCatalog();
+    const scoped =
+      scope === 'scenarios' || scope === 'topics' || scope === 'shadowing'
+        ? catalog.filter((t) => t.group === scope)
+        : catalog;
+    let synced = 0;
+    for (const item of scoped) {
+      if (hasTtsCacheSync(item.cacheKey)) synced += 1;
+    }
+    const scenariosTotal = catalog.filter((t) => t.group === 'scenarios');
+    const scenariosSynced = scenariosTotal.filter((t) => hasTtsCacheSync(t.cacheKey)).length;
+    const topicsTotal = catalog.filter((t) => t.group === 'topics');
+    const topicsSynced = topicsTotal.filter((t) => hasTtsCacheSync(t.cacheKey)).length;
+    return {
+      running: sampleSyncState.running,
+      scope: sampleSyncState.scope,
+      currentTitle: sampleSyncState.currentTitle,
+      total: scoped.length,
+      synced,
+      pending: Math.max(0, scoped.length - synced),
+      scenarios: { total: scenariosTotal.length, synced: scenariosSynced },
+      topics: { total: topicsTotal.length, synced: topicsSynced },
+      lastSyncedAt: sampleSyncState.lastSyncedAt,
+      lastError: sampleSyncState.lastError,
+    };
+  }
+
+  async function runSampleBackgroundSync(scope: 'scenarios' | 'topics' | 'shadowing' | 'all' = 'scenarios', limit?: number) {
+    if (!process.env.GEMINI_API_KEY || sampleSyncState.running) return;
+    sampleSyncState.running = true;
+    sampleSyncState.scope = scope;
+    sampleSyncState.lastError = null;
+
+    try {
+      const catalog = await loadSampleSyncCatalog();
+      const targetList =
+        scope === 'all' ? catalog : catalog.filter((item) => item.group === scope);
+      const pending = targetList.filter((item) => !hasTtsCacheSync(item.cacheKey));
+      const queue = typeof limit === 'number' && limit > 0 ? pending.slice(0, limit) : pending;
+
+      let cursor = 0;
+      const workerCount = 2;
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < queue.length) {
+          while (activeInteractiveTtsCount > 0) {
+            await new Promise((r) => setTimeout(r, 400));
+          }
+          const idx = cursor;
+          cursor += 1;
+          const task = queue[idx];
+          if (!task || hasTtsCacheSync(task.cacheKey)) continue;
+          sampleSyncState.currentTitle = task.lessonTitle;
+          try {
+            await synthesizeTtsAudio({
+              text: task.text,
+              voiceName: task.voiceName,
+              style: task.style,
+              expressive: task.expressive,
+              language: task.language,
+              allowAi: true,
+              isInteractive: false,
+            });
+            sampleSyncState.lastSyncedAt = Date.now();
+          } catch (err) {
+            sampleSyncState.lastError = err instanceof Error ? err.message.slice(0, 140) : 'Sync error';
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+          await new Promise((r) => setTimeout(r, 220));
+        }
+      });
+
+      await Promise.all(workers);
+    } finally {
+      sampleSyncState.running = false;
+      sampleSyncState.currentTitle = '';
+    }
+  }
+
+  app.get('/api/ai/tts/sync-status', async (req: Request, res: Response) => {
+    try {
+      const scope = typeof req.query.scope === 'string' ? req.query.scope : 'all';
+      const status = await computeSampleSyncProgress(scope);
+      res.json(status);
+    } catch (err) {
+      sendAiError(res, err, 'Không thể kiểm tra tiến độ đồng bộ giọng mẫu.');
+    }
+  });
+
+  app.post('/api/ai/tts/sync-samples', async (req: Request, res: Response) => {
+    try {
+      const rawScope = req.body?.scope;
+      const scope: 'scenarios' | 'topics' | 'shadowing' | 'all' =
+        rawScope === 'topics' || rawScope === 'shadowing' || rawScope === 'all' ? rawScope : 'scenarios';
+      const limit = typeof req.body?.limit === 'number' ? req.body.limit : undefined;
+      if (!sampleSyncState.running) {
+        void runSampleBackgroundSync(scope, limit);
+      }
+      const status = await computeSampleSyncProgress(scope);
+      res.json(status);
+    } catch (err) {
+      sendAiError(res, err, 'Không thể bắt đầu đồng bộ giọng mẫu.');
     }
   });
 
@@ -3566,6 +4073,10 @@ Evaluate carefully and return compact JSON:
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`SuaSpeak server running on http://0.0.0.0:${PORT}`);
+    // Gently pre-sync sample scenario & core topic dialogues into persistent disk cache in background
+    setTimeout(() => {
+      void runSampleBackgroundSync('scenarios', 180).then(() => runSampleBackgroundSync('topics', 180));
+    }, 3500);
   });
 }
 

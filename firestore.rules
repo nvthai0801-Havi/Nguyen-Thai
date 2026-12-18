@@ -238,8 +238,8 @@ service cloud.firestore {
         ])
         && isValidId(data.uid)
         && data.uid == request.auth.uid
-        && data.word is string && data.word.size() >= 1 && data.word.size() <= 120
-        && data.ipa is string && data.ipa.size() <= 160
+        && data.word is string && data.word.size() >= 1 && data.word.size() <= 500
+        && data.ipa is string && data.ipa.size() <= 500
         && data.partOfSpeech is string && data.partOfSpeech.size() <= 60
         && data.meaningVi is string && data.meaningVi.size() >= 1 && data.meaningVi.size() <= 500
         && data.exampleEn is string && data.exampleEn.size() <= 500

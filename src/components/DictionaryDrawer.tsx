@@ -23,10 +23,22 @@ export const DictionaryDrawer: React.FC<DictionaryDrawerProps> = ({
   onDeleteWord,
 }) => {
   const [tab, setTab] = useState<'lookup' | 'notebook'>('lookup');
+  const [notebookFilter, setNotebookFilter] = useState<'all' | 'vocab' | 'dialogue'>('all');
   const [query, setQuery] = useState(initialQuery);
   const [result, setResult] = useState<DictionaryResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const isSavedDialogueLine = (item: SavedWordRecord) =>
+    (item.partOfSpeech || '').toLowerCase().includes('câu thoại mẫu');
+
+  const savedDialogueCount = savedWords.filter(isSavedDialogueLine).length;
+  const savedVocabCount = savedWords.length - savedDialogueCount;
+  const filteredNotebookItems = savedWords.filter((item) => {
+    if (notebookFilter === 'dialogue') return isSavedDialogueLine(item);
+    if (notebookFilter === 'vocab') return !isSavedDialogueLine(item);
+    return true;
+  });
 
   const runLookup = async (wordToSearch: string, ctx = '') => {
     if (!wordToSearch.trim()) return;
@@ -222,41 +234,86 @@ export const DictionaryDrawer: React.FC<DictionaryDrawerProps> = ({
             </>
           ) : (
             <div className="space-y-3">
-              {savedWords.length === 0 ? (
+              {savedWords.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { id: 'all' as const, label: `Tất cả (${savedWords.length})` },
+                    { id: 'vocab' as const, label: `Từ vựng (${savedVocabCount})` },
+                    { id: 'dialogue' as const, label: `Câu thoại mẫu (${savedDialogueCount})` },
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setNotebookFilter(f.id)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                        notebookFilter === f.id
+                          ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {filteredNotebookItems.length === 0 ? (
                 <div className="text-xs text-slate-500 dark:text-slate-400 text-center py-8">
-                  Sổ tay chưa có từ vựng nào. Hãy tra từ và bấm "Lưu vào sổ tay" hoặc lưu các cụm Chunk từ màn hình chính.
+                  {savedWords.length === 0
+                    ? 'Sổ tay chưa có mục nào. Hãy tra từ, lưu từ vựng hoặc lưu câu thoại mẫu khi học & nhập vai AI!'
+                    : notebookFilter === 'dialogue'
+                      ? 'Bạn chưa lưu câu thoại mẫu nào. Hãy bấm nút "Lưu câu thoại" trong phần Hội thoại mẫu hoặc AI Roleplay.'
+                      : 'Chưa có từ vựng nào trong bộ lọc này.'}
                 </div>
               ) : (
-                savedWords.map((item) => (
-                  <div key={item.id} className="bg-slate-50 dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-4 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">{item.word}</div>
-                        <div className="text-[11px] font-mono text-sky-700 dark:text-sky-300">
-                          {item.ipa} {item.partOfSpeech ? `· ${item.partOfSpeech}` : ''}
+                filteredNotebookItems.map((item) => {
+                  const isDialogue = isSavedDialogueLine(item);
+                  return (
+                    <div key={item.id} className="bg-slate-50 dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-4 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="space-y-1">
+                          {isDialogue && (
+                            <span className="inline-block text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+                              Câu thoại mẫu
+                            </span>
+                          )}
+                          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug">
+                            {item.word}
+                          </div>
+                          {(item.ipa || item.partOfSpeech) && (
+                            <div className="text-[11px] font-mono text-sky-700 dark:text-sky-300">
+                              {item.ipa} {item.partOfSpeech ? `· ${item.partOfSpeech}` : ''}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => playTtsAudio(item.word, { expressive: isDialogue })}
+                            className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 cursor-pointer"
+                            title="Nghe phát âm"
+                          >
+                            <Volume2 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteWord(item.id)}
+                            className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                            title="Xóa khỏi sổ tay"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => playTtsAudio(item.word, { expressive: false })}
-                          className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 cursor-pointer"
-                        >
-                          <Volume2 className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteWord(item.id)}
-                          className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+                      <div className="text-xs text-slate-700 dark:text-slate-200">{item.meaningVi}</div>
+                      {item.exampleEn && (
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {isDialogue ? `Ngữ cảnh: ${item.exampleEn}` : `"${item.exampleEn}"`}
+                        </div>
+                      )}
                     </div>
-                    <div className="text-xs text-slate-700 dark:text-slate-200">{item.meaningVi}</div>
-                    {item.exampleEn && <div className="text-[11px] text-slate-500 dark:text-slate-400">"{item.exampleEn}"</div>}
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           )}

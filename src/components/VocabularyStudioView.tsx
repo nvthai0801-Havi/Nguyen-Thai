@@ -369,6 +369,11 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
     return Boolean(masteredMap[id]);
   };
 
+  const [savedNotebookFilter, setSavedNotebookFilter] = useState<'all' | 'vocab' | 'dialogue'>('all');
+
+  const isSavedDialoguePartOfSpeech = (pos: string) =>
+    pos.toLowerCase().includes('câu thoại mẫu');
+
   // Convert savedWords into VocabWordItem format when user clicks "Từ đã lưu"
   const savedAsVocabItems: VocabWordItem[] = useMemo(() => {
     return savedWords.map((sw) => ({
@@ -381,12 +386,30 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
       exampleEn: sw.exampleEn || sw.word,
       exampleVi: sw.exampleVi || sw.meaningVi,
       topicId: 'saved-notebook',
-      topicTitleVi: 'Sổ tay từ đã lưu',
-      subtopicVi: 'Sổ tay cá nhân',
+      topicTitleVi: 'Sổ tay từ & câu thoại đã lưu',
+      subtopicVi: isSavedDialoguePartOfSpeech(sw.partOfSpeech || '')
+        ? 'Câu thoại mẫu'
+        : 'Từ vựng cá nhân',
       source: 'Thực tế',
       level: recommendedLevel,
     }));
   }, [savedWords, recommendedLevel]);
+
+  const savedDialogueItemsCount = useMemo(
+    () => savedAsVocabItems.filter((item) => isSavedDialoguePartOfSpeech(item.partOfSpeech)).length,
+    [savedAsVocabItems],
+  );
+  const savedVocabOnlyCount = savedAsVocabItems.length - savedDialogueItemsCount;
+
+  const filteredSavedVocabItems = useMemo(() => {
+    if (savedNotebookFilter === 'dialogue') {
+      return savedAsVocabItems.filter((item) => isSavedDialoguePartOfSpeech(item.partOfSpeech));
+    }
+    if (savedNotebookFilter === 'vocab') {
+      return savedAsVocabItems.filter((item) => !isSavedDialoguePartOfSpeech(item.partOfSpeech));
+    }
+    return savedAsVocabItems;
+  }, [savedAsVocabItems, savedNotebookFilter]);
 
   const savedWordSet = useMemo(
     () => new Set(savedWords.map((w) => w.word.trim().toLowerCase())),
@@ -517,9 +540,11 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
     if (selectedTopicId === '__filtered__') return searchedPool;
     if (selectedTopicId === '__srs_due__') return srsDueGlobalWords;
     if (selectedTopicId === '__frequently_missed__') return missedGlobalWords;
-    if (selectedTopicId === 'saved-notebook') return savedAsVocabItems;
+    if (selectedTopicId === 'saved-notebook') {
+      return filteredSavedVocabItems.length > 0 ? filteredSavedVocabItems : savedAsVocabItems;
+    }
     return searchedPool.filter((w) => w.topicId === selectedTopicId);
-  }, [selectedTopicId, searchedPool, srsDueGlobalWords, missedGlobalWords, savedAsVocabItems]);
+  }, [selectedTopicId, searchedPool, srsDueGlobalWords, missedGlobalWords, filteredSavedVocabItems, savedAsVocabItems]);
 
   const subtopicsInTopic = useMemo(() => {
     const set = new Set<string>();
@@ -1508,13 +1533,13 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-lg font-bold text-[#243658] dark:text-slate-50">
-                  Từ vựng đã lưu trong Sổ tay ({savedWords.length})
+                  Sổ tay từ vựng &amp; câu thoại mẫu ({savedWords.length})
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Luyện lại toàn bộ từ bạn đã lưu từ Bài học, Dịch câu, Shadowing hoặc Kho từ vựng.
+                  Luyện lại toàn bộ từ vựng và câu thoại mẫu bạn đã lưu từ Bài học, AI Roleplay hoặc Kho từ vựng.
                 </p>
               </div>
-              {savedWords.length > 0 && (
+              {filteredSavedVocabItems.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1524,39 +1549,83 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
                   }}
                   className="px-4 py-2 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  Học bộ Sổ tay ngay
+                  Học bộ đã lọc ({filteredSavedVocabItems.length})
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
 
-            {savedAsVocabItems.length === 0 ? (
+            {savedAsVocabItems.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'all' as const, label: `Tất cả (${savedAsVocabItems.length})` },
+                  { id: 'vocab' as const, label: `Từ vựng (${savedVocabOnlyCount})` },
+                  { id: 'dialogue' as const, label: `Câu thoại mẫu (${savedDialogueItemsCount})` },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setSavedNotebookFilter(f.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                      savedNotebookFilter === f.id
+                        ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {filteredSavedVocabItems.length === 0 ? (
               <div className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
-                Bạn chưa lưu từ nào vào Sổ tay. Hãy mở bất kỳ chủ đề nào bên dưới và bấm "Lưu vào Sổ tay"!
+                {savedAsVocabItems.length === 0
+                  ? 'Bạn chưa lưu mục nào vào Sổ tay. Hãy lưu từ vựng hoặc bấm "Lưu câu thoại" trong phần AI Roleplay!'
+                  : 'Chưa có câu thoại mẫu nào được lưu. Hãy bấm "Lưu câu thoại" trong Hội thoại mẫu hoặc AI Roleplay.'}
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                {savedAsVocabItems.map((item) => (
-                  <div
-                    key={item.id}
-                    className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-slate-900 dark:text-slate-100">{item.word}</span>
-                      <button
-                        type="button"
-                        onClick={() => speakText(item.word)}
-                        className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sky-600 dark:text-sky-400 cursor-pointer"
-                      >
-                        <Volume2 className="w-3.5 h-3.5" />
-                      </button>
+                {filteredSavedVocabItems.map((item) => {
+                  const isDialogue = isSavedDialoguePartOfSpeech(item.partOfSpeech);
+                  return (
+                    <div
+                      key={item.id}
+                      className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="space-y-1">
+                          {isDialogue && (
+                            <span className="inline-block text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+                              Câu thoại mẫu
+                            </span>
+                          )}
+                          <div className="font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                            {item.word}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => speakText(item.word)}
+                          className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sky-600 dark:text-sky-400 cursor-pointer shrink-0"
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      {(item.ipa || item.partOfSpeech) && (
+                        <div className="text-[11px] font-mono text-sky-700 dark:text-sky-300">
+                          {item.ipa} {item.partOfSpeech ? `· ${item.partOfSpeech}` : ''}
+                        </div>
+                      )}
+                      <div className="text-xs text-slate-700 dark:text-slate-200">{item.meaningVi}</div>
+                      {isDialogue && item.exampleEn && item.exampleEn !== item.word && (
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Ngữ cảnh: {item.exampleEn}
+                        </div>
+                      )}
                     </div>
-                    <div className="text-[11px] font-mono text-sky-700 dark:text-sky-300">
-                      {item.ipa} {item.partOfSpeech ? `· ${item.partOfSpeech}` : ''}
-                    </div>
-                    <div className="text-xs text-slate-700 dark:text-slate-200">{item.meaningVi}</div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

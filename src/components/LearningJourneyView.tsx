@@ -2,14 +2,21 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
+  BookmarkCheck,
   BookmarkPlus,
   BookOpen,
   CheckCircle2,
+  ChevronRight,
+  Eye,
+  EyeOff,
   Languages,
   Layers,
   Mic,
   Pause,
+  RefreshCw,
+  RotateCcw,
   Send,
   Sparkles,
   Square,
@@ -31,18 +38,30 @@ import {
   RoleplayRubric,
   RoleplayTurn,
   SavedWordRecord,
+  ShadowingLine,
   StructuredLessonData,
   VoiceAccent,
 } from '../types';
 import {
   apiPost,
+  buildLineSpeechStyle,
+  fetchSampleAudioSyncStatus,
   getVoicePreferences,
   playTtsAudio,
+  prefetchTtsClips,
   RecordingSession,
+  SampleAudioSyncStatus,
   setVoicePreferences,
   startMicRecording,
   stopActiveAudio,
+  triggerSampleAudioSync,
 } from '../utils/audio';
+import {
+  buildDialogueScript,
+  buildSavedDialogueEntry,
+  collectConsecutiveAiLines,
+  isDialogueLineSaved,
+} from '../utils/roleplayScript';
 import { ClickableTranscript } from './ClickableTranscript';
 import { CategoryArtwork, FeatureCardArtwork } from './MascotIllustrations';
 import { PronunciationResultPanel } from './PronunciationResultPanel';
@@ -60,6 +79,7 @@ interface LearningJourneyViewProps {
   recommendedLevel?: CefrLevel;
   preferredCategories?: string[];
   lessonProgress: LessonProgressRecord[];
+  savedWords?: SavedWordRecord[];
   languageMode?: LanguageMode;
   onChangeLanguageMode?: (mode: LanguageMode) => void;
   onSaveWord: (entry: Omit<SavedWordRecord, 'id'>) => Promise<void>;
@@ -84,6 +104,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
   recommendedLevel = 'B1',
   preferredCategories = [],
   lessonProgress,
+  savedWords = [],
   languageMode: propLanguageMode,
   onChangeLanguageMode,
   onSaveWord,
@@ -133,7 +154,13 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
     };
   }, [recordedAudioUrl]);
 
-  // Roleplay state
+  // Roleplay state (Step 7A: Sample-Dialogue Character Roleplay -> Step 7B: Open AI Roleplay)
+  const [roleplayPhase, setRoleplayPhase] = useState<'dialogue_qa' | 'free_roleplay'>('dialogue_qa');
+  const [rolesSwapped, setRolesSwapped] = useState(false);
+  const [scriptCursor, setScriptCursor] = useState(0);
+  const [showScriptHint, setShowScriptHint] = useState(true);
+  const [dialogueQaReadyForNext, setDialogueQaReadyForNext] = useState(false);
+  const [showRoleplayDialogueRef, setShowRoleplayDialogueRef] = useState(false);
   const [turns, setTurns] = useState<RoleplayTurn[]>([]);
   const [textInput, setTextInput] = useState('');
   const [processingRoleplay, setProcessingRoleplay] = useState(false);
@@ -150,6 +177,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
 
   // Shared Mic, Dialogue Playback & Cache
   const [voiceAccent, setVoiceAccent] = useState<VoiceAccent>(() => getVoicePreferences().accent);
+  const [voiceExpressive, setVoiceExpressive] = useState<boolean>(() => getVoicePreferences().expressive);
   const [playingDialogueAll, setPlayingDialogueAll] = useState(false);
   const [activeDialogueLineIdx, setActiveDialogueLineIdx] = useState<number | null>(null);
   const dialogueSeqTokenRef = useRef(0);
@@ -159,6 +187,11 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
   const [micLevel, setMicLevel] = useState(0);
   const [recorderSession, setRecorderSession] = useState<RecordingSession | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const updateVoiceExpressive = (nextExpressive: boolean) => {
+    setVoiceExpressive(nextExpressive);
+    setVoicePreferences({ expressive: nextExpressive });
+  };
 
   useEffect(() => {
     if (step === 'roleplay') {
@@ -172,6 +205,78 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
       stopActiveAudio();
     };
   }, [activeLesson?.lessonKey, step]);
+
+  const [sampleSyncStatus, setSampleSyncStatus] = useState<SampleAudioSyncStatus | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const poll = async () => {
+      const status = await fetchSampleAudioSyncStatus('topics');
+      if (!active || !status) return;
+      setSampleSyncStatus(status);
+      if (status.running) {
+        timer = setTimeout(poll, 4500);
+      }
+    };
+    void poll();
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
+
+  const handleTriggerTopicSync = async () => {
+    const status = await triggerSampleAudioSync('topics');
+    if (status) {
+      setSampleSyncStatus(status);
+    }
+  };
+
+  useEffect(() => {
+    if (!activeLesson) return;
+    const lines = activeLesson.dialogue || [];
+    if (lines.length === 0) return;
+
+    const controller = new AbortController();
+    const startIdx =
+      step === 'speaking'
+        ? speakIdx
+        : step === 'roleplay'
+          ? Math.max(0, Math.min(scriptCursor, lines.length - 1))
+          : 0;
+    const orderedIndices = [
+      ...Array.from({ length: lines.length - startIdx }, (_, k) => startIdx + k),
+      ...Array.from({ length: startIdx }, (_, k) => k),
+    ];
+    const items = orderedIndices.map((idx) => {
+      const l = lines[idx];
+      const gender: 'female' | 'male' = idx % 2 === 0 ? 'female' : 'male';
+      const speechMeta = buildLineSpeechStyle(l, {
+        accent: voiceAccent,
+        gender,
+        expressive: voiceExpressive,
+        contextTitle: activeLesson.titleEn,
+      });
+      return {
+        text: l.en,
+        gender,
+        expressive: voiceExpressive,
+        style: speechMeta.style,
+        emotion: speechMeta.emotion,
+      };
+    });
+
+    void prefetchTtsClips(items, {
+      accent: voiceAccent,
+      expressive: voiceExpressive,
+      allowAi: true,
+      batchSize: 4,
+      signal: controller.signal,
+    });
+
+    return () => controller.abort();
+  }, [activeLesson?.lessonKey, step, speakIdx, scriptCursor, voiceAccent, voiceExpressive]);
 
   const stopDialoguePlayback = () => {
     dialogueSeqTokenRef.current += 1;
@@ -195,9 +300,19 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
         if (dialogueSeqTokenRef.current !== token) break;
         setActiveDialogueLineIdx(i);
         const line = activeLesson.dialogue[i];
+        const gender = i % 2 === 0 ? 'female' : 'male';
+        const speechMeta = buildLineSpeechStyle(line, {
+          accent: voiceAccent,
+          gender,
+          expressive: voiceExpressive,
+          contextTitle: activeLesson.titleEn,
+        });
         await playTtsAudio(line.en, {
           accent: voiceAccent,
-          gender: i % 2 === 0 ? 'female' : 'male',
+          gender,
+          style: speechMeta.style,
+          emotion: speechMeta.emotion,
+          expressive: voiceExpressive,
         });
       }
     } catch (err) {
@@ -258,6 +373,263 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
     }
   };
 
+  const effectiveUserRole = activeLesson
+    ? rolesSwapped
+      ? activeLesson.aiRole
+      : activeLesson.userRole
+    : '';
+  const effectiveAiRole = activeLesson
+    ? rolesSwapped
+      ? activeLesson.userRole
+      : activeLesson.aiRole
+    : '';
+  const lessonDialogueScript = activeLesson
+    ? buildDialogueScript(
+        activeLesson.dialogue || [],
+        activeLesson.userRole,
+        activeLesson.aiRole,
+        rolesSwapped,
+        activeLesson.openingAiLine,
+      )
+    : null;
+  const currentScriptItem =
+    lessonDialogueScript &&
+    roleplayPhase === 'dialogue_qa' &&
+    scriptCursor < lessonDialogueScript.items.length
+      ? lessonDialogueScript.items[scriptCursor]
+      : null;
+
+  const playLessonScriptAiLinesSequentially = async (aiLines: Array<{ line: ShadowingLine }>) => {
+    for (const item of aiLines) {
+      const speechMeta = buildLineSpeechStyle(item.line, {
+        accent: voiceAccent,
+        gender: 'female',
+        expressive: voiceExpressive,
+        contextTitle: activeLesson?.titleEn,
+      });
+      try {
+        await playTtsAudio(item.line.en, {
+          accent: voiceAccent,
+          style: speechMeta.style,
+          emotion: speechMeta.emotion,
+          expressive: voiceExpressive,
+        });
+      } catch {
+        break;
+      }
+    }
+  };
+
+  const handleSaveSampleLine = async (line: ShadowingLine) => {
+    if (!activeLesson) return;
+    await onSaveWord(buildSavedDialogueEntry(line, activeLesson.titleVi || activeLesson.titleEn));
+  };
+
+  const startLessonScriptedRoleplay = (
+    lesson: StructuredLessonData,
+    useSwapped = rolesSwapped,
+    resetExistingTurns = true,
+    autoplay = true,
+  ) => {
+    stopDialoguePlayback();
+    setErrorMsg(null);
+    setShowScriptHint(true);
+
+    const script = buildDialogueScript(
+      lesson.dialogue || [],
+      lesson.userRole,
+      lesson.aiRole,
+      useSwapped,
+      lesson.openingAiLine,
+    );
+
+    if (script.items.length === 0) {
+      const fallbackTurn: RoleplayTurn = {
+        speaker: 'ai',
+        roleName: useSwapped ? lesson.userRole : lesson.aiRole,
+        text: lesson.openingAiLine,
+        translationVi: lesson.openingAiLineVi,
+        phase: 'dialogue_qa',
+      };
+      setTurns((prev) => (resetExistingTurns ? [fallbackTurn] : [...prev, fallbackTurn]));
+      setScriptCursor(0);
+      setDialogueQaReadyForNext(true);
+      if (autoplay) {
+        const speechMeta = buildLineSpeechStyle(
+          { speaker: fallbackTurn.roleName, en: lesson.openingAiLine },
+          {
+            accent: voiceAccent,
+            gender: 'female',
+            expressive: voiceExpressive,
+            contextTitle: lesson.titleEn,
+          },
+        );
+        playTtsAudio(lesson.openingAiLine, {
+          accent: voiceAccent,
+          style: speechMeta.style,
+          emotion: speechMeta.emotion,
+          expressive: voiceExpressive,
+        }).catch(() => {});
+      }
+      return;
+    }
+
+    const { aiItems, nextUserIndex, completed } = collectConsecutiveAiLines(script.items, 0);
+    const aiTurns: RoleplayTurn[] = aiItems.map((it) => ({
+      speaker: 'ai',
+      roleName: it.line.speaker,
+      text: it.line.en,
+      translationVi: it.line.vi,
+      ipa: it.line.ipa,
+      focusPhoneme: it.line.focusPhoneme,
+      phase: 'dialogue_qa',
+      voiceStyle: 'Warm, natural in-character delivery following the sample dialogue',
+    }));
+
+    setTurns((prev) => (resetExistingTurns ? aiTurns : [...prev, ...aiTurns]));
+    setScriptCursor(nextUserIndex ?? script.items.length);
+    setDialogueQaReadyForNext(completed);
+
+    if (autoplay && aiItems.length > 0) {
+      void playLessonScriptAiLinesSequentially(aiItems);
+    }
+  };
+
+  const enterLessonRoleplayStep = () => {
+    if (!activeLesson) return;
+    stopDialoguePlayback();
+    setErrorMsg(null);
+    setStep('roleplay');
+    if (turns.length === 0) {
+      setRoleplayPhase('dialogue_qa');
+      startLessonScriptedRoleplay(activeLesson, rolesSwapped, true, true);
+      return;
+    }
+    const lastAiTurn = [...turns].reverse().find((t) => t.speaker === 'ai');
+    if (lastAiTurn) {
+      const speechMeta = buildLineSpeechStyle(
+        { speaker: lastAiTurn.roleName, en: lastAiTurn.text },
+        {
+          accent: voiceAccent,
+          gender: 'female',
+          expressive: voiceExpressive,
+          contextTitle: activeLesson.titleEn,
+        },
+      );
+      playTtsAudio(lastAiTurn.text, {
+        accent: voiceAccent,
+        style: lastAiTurn.voiceStyle || speechMeta.style,
+        emotion: speechMeta.emotion,
+        expressive: voiceExpressive,
+      }).catch(() => {});
+    }
+  };
+
+  const handleSwapLessonRoles = () => {
+    if (!activeLesson) return;
+    const nextSwapped = !rolesSwapped;
+    setRolesSwapped(nextSwapped);
+    const nextAiRole = nextSwapped ? activeLesson.userRole : activeLesson.aiRole;
+    setDialogueQaReadyForNext(false);
+    setScriptCursor(0);
+
+    if (roleplayPhase === 'dialogue_qa') {
+      startLessonScriptedRoleplay(activeLesson, nextSwapped, true, true);
+    } else {
+      const openingText = nextSwapped
+        ? `Hello! Let's get started — please go ahead whenever you're ready.`
+        : activeLesson.openingAiLine;
+      const openingVi = nextSwapped
+        ? 'Xin chào! Chúng ta bắt đầu nhé — bạn cứ mở lời trước khi sẵn sàng.'
+        : activeLesson.openingAiLineVi;
+      const freeStyle = 'Warm, welcoming, natural conversational opening';
+      setTurns([
+        {
+          speaker: 'ai',
+          roleName: nextAiRole,
+          text: openingText,
+          translationVi: openingVi,
+          phase: 'free_roleplay',
+          voiceStyle: freeStyle,
+        },
+      ]);
+      const speechMeta = buildLineSpeechStyle(
+        { speaker: nextAiRole, en: openingText },
+        {
+          accent: voiceAccent,
+          gender: 'female',
+          expressive: voiceExpressive,
+          contextTitle: activeLesson.titleEn,
+        },
+      );
+      playTtsAudio(openingText, {
+        accent: voiceAccent,
+        style: freeStyle || speechMeta.style,
+        emotion: speechMeta.emotion,
+        expressive: voiceExpressive,
+      }).catch(() => {});
+    }
+  };
+
+  const switchLessonRoleplayPhase = (nextPhase: 'dialogue_qa' | 'free_roleplay') => {
+    if (!activeLesson || nextPhase === roleplayPhase) return;
+    setRoleplayPhase(nextPhase);
+    setErrorMsg(null);
+
+    if (nextPhase === 'free_roleplay') {
+      const hasFreeTurn = turns.some((t) => t.phase === 'free_roleplay');
+      if (!hasFreeTurn) {
+        const openingBase = rolesSwapped
+          ? `Now let's jump into our open conversation! What would you like to ask or discuss first?`
+          : activeLesson.openingAiLine;
+        const openingViBase = rolesSwapped
+          ? 'Bây giờ mình cùng bước vào hội thoại tự do nhé! Bạn muốn trao đổi hoặc hỏi điều gì trước?'
+          : activeLesson.openingAiLineVi;
+        const transitionText =
+          turns.length > 0 && !rolesSwapped
+            ? `Great job acting out the sample dialogue! Now let's talk freely: ${openingBase}`
+            : openingBase;
+        const transitionVi =
+          turns.length > 0 && !rolesSwapped
+            ? `Bạn nhập vai theo hội thoại mẫu rất tốt! Giờ mình sang ứng biến tự do nhé: ${openingViBase}`
+            : openingViBase;
+        const freeStyle = 'Warm, enthusiastic, encouraging conversational tone moving into live roleplay';
+        setTurns((prev) => [
+          ...prev,
+          {
+            speaker: 'ai',
+            roleName: effectiveAiRole,
+            text: transitionText,
+            translationVi: transitionVi,
+            phase: 'free_roleplay',
+            voiceStyle: freeStyle,
+          },
+        ]);
+        const speechMeta = buildLineSpeechStyle(
+          { speaker: effectiveAiRole, en: transitionText },
+          {
+            accent: voiceAccent,
+            gender: 'female',
+            expressive: voiceExpressive,
+            contextTitle: activeLesson.titleEn,
+          },
+        );
+        playTtsAudio(transitionText, {
+          accent: voiceAccent,
+          style: freeStyle || speechMeta.style,
+          emotion: speechMeta.emotion,
+          expressive: voiceExpressive,
+        }).catch(() => {});
+      }
+      return;
+    }
+
+    const hasDialogueTurn = turns.some((t) => t.phase === 'dialogue_qa');
+    if (!hasDialogueTurn) {
+      startLessonScriptedRoleplay(activeLesson, rolesSwapped, turns.length === 0, true);
+    }
+  };
+
   const initLesson = (lesson: StructuredLessonData) => {
     setActiveLesson(lesson);
     setStep('intro');
@@ -269,14 +641,11 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
     setLiveTranscript('');
     setLastSpeakPayload(null);
     setSpeakingScores([]);
-    setTurns([
-      {
-        speaker: 'ai',
-        roleName: lesson.aiRole,
-        text: lesson.openingAiLine,
-        translationVi: lesson.openingAiLineVi,
-      },
-    ]);
+    setRoleplayPhase('dialogue_qa');
+    setRolesSwapped(false);
+    setShowScriptHint(true);
+    setShowRoleplayDialogueRef(false);
+    startLessonScriptedRoleplay(lesson, false, true, false);
     setPendingRoleplayUserText(null);
     setLastFailedRoleplayPayload(null);
     setRubric(null);
@@ -397,6 +766,25 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
     setPendingRoleplayUserText(
       payload.userText?.trim() || payload.spokenTextFallback?.trim() || 'Đang nhận diện giọng nói bạn vừa nói...',
     );
+
+    const dialogueQaTurnsCount = turns.filter(
+      (t) => t.speaker === 'user' && (t.phase === 'dialogue_qa' || !t.phase),
+    ).length;
+
+    const currentScript = buildDialogueScript(
+      activeLesson.dialogue || [],
+      activeLesson.userRole,
+      activeLesson.aiRole,
+      rolesSwapped,
+      activeLesson.openingAiLine,
+    );
+    const activeExpectedItem =
+      roleplayPhase === 'dialogue_qa' &&
+      scriptCursor < currentScript.items.length &&
+      currentScript.items[scriptCursor]?.actor === 'user'
+        ? currentScript.items[scriptCursor]
+        : null;
+
     try {
       const res = await apiPost<{
         userTranscript: string;
@@ -409,9 +797,18 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
       }>('/api/ai/roleplay/turn', {
         scenarioTitle: activeLesson.titleEn,
         level: activeLesson.level,
-        userRole: activeLesson.userRole,
-        aiRole: activeLesson.aiRole,
+        userRole: activeExpectedItem ? activeExpectedItem.line.speaker : effectiveUserRole,
+        aiRole: effectiveAiRole,
         languageMode: effectiveLanguageMode,
+        roleplayPhase,
+        dialogueQaTurnsCount,
+        expectedUserLine: activeExpectedItem?.line.en || '',
+        expectedUserLineVi: activeExpectedItem?.line.vi || '',
+        sampleDialogue: (activeLesson.dialogue || []).map((l) => ({
+          speaker: l.speaker,
+          en: l.en,
+          vi: l.vi,
+        })),
         history: turns.map((t) => ({ speaker: t.roleName, text: t.text })),
         ...payload,
       });
@@ -420,32 +817,78 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
         payload.userText?.trim() ||
         payload.spokenTextFallback?.trim() ||
         '(Đã ghi âm câu trả lời)';
-      setTurns((prev) => [
-        ...prev,
-        {
-          speaker: 'user',
-          roleName: activeLesson.userRole,
-          text: resolvedUserText,
-          turnScore: res.turnScore,
-          coachingVi: res.coachingVi,
-          betterAlternativeEn: res.betterAlternativeEn,
-        },
-        {
+
+      const userTurn: RoleplayTurn = {
+        speaker: 'user',
+        roleName: activeExpectedItem ? activeExpectedItem.line.speaker : effectiveUserRole,
+        text: resolvedUserText,
+        translationVi: activeExpectedItem?.line.vi,
+        ipa: activeExpectedItem?.line.ipa,
+        focusPhoneme: activeExpectedItem?.line.focusPhoneme,
+        turnScore: res.turnScore,
+        coachingVi: res.coachingVi,
+        betterAlternativeEn: res.betterAlternativeEn,
+        phase: roleplayPhase,
+      };
+
+      if (roleplayPhase === 'dialogue_qa' && activeExpectedItem) {
+        const { aiItems, nextUserIndex, completed } = collectConsecutiveAiLines(
+          currentScript.items,
+          scriptCursor + 1,
+        );
+        const scriptedAiTurns: RoleplayTurn[] = aiItems.map((it) => ({
           speaker: 'ai',
-          roleName: activeLesson.aiRole,
-          text: res.aiReplyEn,
-          translationVi: res.aiReplyVi,
-          voiceStyle: res.aiVoiceStyle,
-        },
-      ]);
-      setTextInput('');
-      setPendingRoleplayUserText(null);
-      setLiveTranscript('');
-      playTtsAudio(res.aiReplyEn, {
-        accent: voiceAccent,
-        style: res.aiVoiceStyle,
-        expressive: true,
-      }).catch(() => {});
+          roleName: it.line.speaker,
+          text: it.line.en,
+          translationVi: it.line.vi,
+          ipa: it.line.ipa,
+          focusPhoneme: it.line.focusPhoneme,
+          phase: 'dialogue_qa',
+          voiceStyle: 'Warm, expressive in-character delivery from the sample dialogue',
+        }));
+
+        setTurns((prev) => [...prev, userTurn, ...scriptedAiTurns]);
+        setScriptCursor(nextUserIndex ?? currentScript.items.length);
+        setDialogueQaReadyForNext(completed);
+        setTextInput('');
+        setPendingRoleplayUserText(null);
+        setLiveTranscript('');
+
+        if (aiItems.length > 0) {
+          void playLessonScriptAiLinesSequentially(aiItems);
+        }
+      } else {
+        setTurns((prev) => [
+          ...prev,
+          userTurn,
+          {
+            speaker: 'ai',
+            roleName: effectiveAiRole,
+            text: res.aiReplyEn,
+            translationVi: res.aiReplyVi,
+            voiceStyle: res.aiVoiceStyle,
+            phase: roleplayPhase,
+          },
+        ]);
+        setTextInput('');
+        setPendingRoleplayUserText(null);
+        setLiveTranscript('');
+        const speechMeta = buildLineSpeechStyle(
+          { speaker: effectiveAiRole, en: res.aiReplyEn },
+          {
+            accent: voiceAccent,
+            gender: 'female',
+            expressive: voiceExpressive,
+            contextTitle: activeLesson.titleEn,
+          },
+        );
+        playTtsAudio(res.aiReplyEn, {
+          accent: voiceAccent,
+          style: res.aiVoiceStyle || speechMeta.style,
+          emotion: speechMeta.emotion,
+          expressive: voiceExpressive,
+        }).catch(() => {});
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Lỗi xử lý hội thoại.';
       setErrorMsg(msg);
@@ -504,7 +947,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
       const evalRes = await apiPost<RoleplayRubric>('/api/ai/roleplay/evaluate', {
         scenarioTitle: activeLesson.titleEn,
         level: activeLesson.level,
-        userRole: activeLesson.userRole,
+        userRole: effectiveUserRole,
         turns: turns.map((t) => ({ speaker: t.roleName, text: t.text })),
       });
       setRubric(evalRes);
@@ -585,16 +1028,49 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
               </div>
             </div>
 
-            {selectedCategory && (
-              <button
-                type="button"
-                onClick={() => setSelectedCategory(null)}
-                className="px-4 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[#243658] dark:text-slate-200 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-xs shrink-0"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                Tất cả 8 danh mục
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {sampleSyncStatus && (
+                <button
+                  type="button"
+                  onClick={handleTriggerTopicSync}
+                  disabled={sampleSyncStatus.running || sampleSyncStatus.pending === 0}
+                  className={`px-3 py-2 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:cursor-default transition-colors ${
+                    sampleSyncStatus.pending === 0
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/50 dark:border-emerald-700/60 dark:text-emerald-300'
+                      : 'bg-white/95 hover:bg-slate-50 border-slate-200 text-slate-700 dark:bg-slate-900/90 dark:border-slate-700 dark:text-slate-200'
+                  }`}
+                  title={
+                    sampleSyncStatus.pending === 0
+                      ? 'Toàn bộ hội thoại mẫu đã được đồng bộ giọng cảm xúc'
+                      : 'Đồng bộ sẵn giọng đọc cảm xúc cho các bài mẫu 8 chủ đề'
+                  }
+                >
+                  {sampleSyncStatus.pending === 0 ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <RefreshCw className={`w-3.5 h-3.5 text-sky-600 dark:text-sky-400 ${sampleSyncStatus.running ? 'animate-spin' : ''}`} />
+                  )}
+                  <span>
+                    {sampleSyncStatus.pending === 0
+                      ? `Đã đồng bộ ${sampleSyncStatus.synced}/${sampleSyncStatus.total} câu mẫu`
+                      : sampleSyncStatus.running
+                        ? `Đang đồng bộ giọng (${sampleSyncStatus.synced}/${sampleSyncStatus.total})`
+                        : `Đồng bộ giọng mẫu (${sampleSyncStatus.synced}/${sampleSyncStatus.total})`}
+                  </span>
+                </button>
+              )}
+
+              {selectedCategory && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory(null)}
+                  className="px-4 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[#243658] dark:text-slate-200 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-xs shrink-0"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  Tất cả 8 danh mục
+                </button>
+              )}
+            </div>
           </div>
         </section>
 
@@ -886,7 +1362,13 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
               <button
                 key={s.id}
                 type="button"
-                onClick={() => setStep(s.id)}
+                onClick={() => {
+                  if (s.id === 'roleplay') {
+                    enterLessonRoleplayStep();
+                  } else {
+                    setStep(s.id);
+                  }
+                }}
                 className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                   step === s.id || (step === 'review_mistakes' && s.id === 'quiz')
                     ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
@@ -1074,6 +1556,32 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 ))}
               </div>
 
+              <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs">
+                <span className="px-1.5 text-slate-500 dark:text-slate-400">Sắc thái:</span>
+                <button
+                  type="button"
+                  onClick={() => updateVoiceExpressive(true)}
+                  className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                    voiceExpressive
+                      ? 'bg-amber-500 text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  Cảm xúc
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateVoiceExpressive(false)}
+                  className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                    !voiceExpressive
+                      ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  Chuẩn rõ
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={handleTogglePlayDialogueAll}
@@ -1092,6 +1600,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
           <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
             {activeLesson.dialogue.map((line, idx) => {
               const isPlayingThis = activeDialogueLineIdx === idx;
+              const lineSaved = isDialogueLineSaved(savedWords, line.en);
               return (
                 <div
                   key={idx}
@@ -1122,20 +1631,46 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                       <div className="text-xs text-slate-600 dark:text-slate-300">{line.vi}</div>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      stopDialoguePlayback();
-                      playTtsAudio(line.en, {
-                        accent: voiceAccent,
-                        gender: idx % 2 === 0 ? 'female' : 'male',
-                      });
-                    }}
-                    className="p-2 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-transparent rounded-lg text-sky-700 dark:text-sky-300 shrink-0 cursor-pointer"
-                    title="Nghe câu này"
-                  >
-                    <Volume2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={lineSaved}
+                      onClick={() => handleSaveSampleLine(line)}
+                      className={`px-2.5 py-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer ${
+                        lineSaved
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-700 dark:text-emerald-300'
+                          : 'bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                      title={lineSaved ? 'Đã lưu câu thoại mẫu' : 'Lưu câu thoại mẫu vào Sổ tay'}
+                    >
+                      {lineSaved ? <BookmarkCheck className="w-4 h-4" /> : <BookmarkPlus className="w-4 h-4" />}
+                      <span className="hidden sm:inline">{lineSaved ? 'Đã lưu' : 'Lưu câu thoại'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopDialoguePlayback();
+                        const gender = idx % 2 === 0 ? 'female' : 'male';
+                        const speechMeta = buildLineSpeechStyle(line, {
+                          accent: voiceAccent,
+                          gender,
+                          expressive: voiceExpressive,
+                          contextTitle: activeLesson.titleEn,
+                        });
+                        playTtsAudio(line.en, {
+                          accent: voiceAccent,
+                          gender,
+                          style: speechMeta.style,
+                          emotion: speechMeta.emotion,
+                          expressive: voiceExpressive,
+                        });
+                      }}
+                      className="p-2 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-transparent rounded-lg text-sky-700 dark:text-sky-300 cursor-pointer"
+                      title="Nghe câu này"
+                    >
+                      <Volume2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -1252,6 +1787,28 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
 
             {activeLesson.dialogue[speakIdx] && (
               <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs text-sky-700 dark:text-sky-300 font-semibold">
+                  <span>{activeLesson.dialogue[speakIdx].speaker}</span>
+                  {(() => {
+                    const activeLine = activeLesson.dialogue[speakIdx];
+                    const activeSaved = isDialogueLineSaved(savedWords, activeLine.en);
+                    return (
+                      <button
+                        type="button"
+                        disabled={activeSaved}
+                        onClick={() => handleSaveSampleLine(activeLine)}
+                        className={`px-2.5 py-1 rounded-md border text-xs font-medium inline-flex items-center gap-1 cursor-pointer ${
+                          activeSaved
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-700 dark:text-emerald-300'
+                            : 'bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-300'
+                        }`}
+                      >
+                        {activeSaved ? <BookmarkCheck className="w-3.5 h-3.5" /> : <BookmarkPlus className="w-3.5 h-3.5" />}
+                        {activeSaved ? 'Đã lưu' : 'Lưu câu thoại'}
+                      </button>
+                    );
+                  })()}
+                </div>
                 <ClickableTranscript
                   text={activeLesson.dialogue[speakIdx].en}
                   onWordClick={onLookupWord}
@@ -1269,7 +1826,23 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={() => playTtsAudio(activeLesson.dialogue[speakIdx].en)}
+                onClick={() => {
+                  const activeLine = activeLesson.dialogue[speakIdx];
+                  const gender = speakIdx % 2 === 0 ? 'female' : 'male';
+                  const speechMeta = buildLineSpeechStyle(activeLine, {
+                    accent: voiceAccent,
+                    gender,
+                    expressive: voiceExpressive,
+                    contextTitle: activeLesson.titleEn,
+                  });
+                  playTtsAudio(activeLine.en, {
+                    accent: voiceAccent,
+                    gender,
+                    style: speechMeta.style,
+                    emotion: speechMeta.emotion,
+                    expressive: voiceExpressive,
+                  }).catch(() => {});
+                }}
                 className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-100 text-sm rounded-lg inline-flex items-center gap-2 cursor-pointer"
               >
                 <Volume2 className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -1375,10 +1948,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    setErrorMsg(null);
-                    setStep('roleplay');
-                  }}
+                  onClick={enterLessonRoleplayStep}
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 font-semibold text-xs rounded-lg cursor-pointer"
                 >
                   Sang Bước 7: AI Roleplay
@@ -1400,9 +1970,23 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
               <PronunciationResultPanel
                 feedback={speakFeedback}
                 recordedAudioUrl={recordedAudioUrl}
-                onPlaySample={() =>
-                  playTtsAudio(activeLesson.dialogue[speakIdx].en, { accent: voiceAccent }).catch(() => {})
-                }
+                onPlaySample={() => {
+                  const activeLine = activeLesson.dialogue[speakIdx];
+                  const gender = speakIdx % 2 === 0 ? 'female' : 'male';
+                  const speechMeta = buildLineSpeechStyle(activeLine, {
+                    accent: voiceAccent,
+                    gender,
+                    expressive: voiceExpressive,
+                    contextTitle: activeLesson.titleEn,
+                  });
+                  playTtsAudio(activeLine.en, {
+                    accent: voiceAccent,
+                    gender,
+                    style: speechMeta.style,
+                    emotion: speechMeta.emotion,
+                    expressive: voiceExpressive,
+                  }).catch(() => {});
+                }}
                 onWordLookup={(w) => onLookupWord(w, activeLesson.dialogue[speakIdx].en)}
               />
             ) : (
@@ -1417,77 +2001,294 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
       {/* Step 7: AI Roleplay */}
       {step === 'roleplay' && (
         <div className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 shadow-sm dark:shadow-none rounded-xl p-6 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-            <div className="text-xs text-slate-600 dark:text-slate-300">
-              Bạn: <strong className="text-sky-700 dark:text-sky-300">{activeLesson.userRole}</strong> · AI:{' '}
-              <strong className="text-emerald-700 dark:text-emerald-300">{activeLesson.aiRole}</strong>
-            </div>
-            <button
-              type="button"
-              onClick={finishLessonRoleplay}
-              disabled={evaluatingRoleplay || turns.filter((t) => t.speaker === 'user').length === 0}
-              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-50"
-            >
-              {evaluatingRoleplay ? 'Đang tổng kết...' : 'Hoàn thành & Tổng kết bài học'}
-            </button>
-          </div>
-
-          <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
-            {turns.map((t, i) => (
-              <div key={i} className={`flex flex-col ${t.speaker === 'user' ? 'items-end' : 'items-start'}`}>
-                <div
-                  className={`max-w-[88%] rounded-xl p-3.5 border text-sm space-y-1.5 ${
-                    t.speaker === 'user'
-                      ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-200 dark:border-sky-500/40'
-                      : 'bg-slate-50 dark:bg-slate-900/80 border-slate-200 dark:border-slate-700'
-                  }`}
+          <div className="space-y-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                <span>
+                  Bạn: <strong className="text-sky-700 dark:text-sky-300">{effectiveUserRole}</strong> · AI:{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-300">{effectiveAiRole}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSwapLessonRoles}
+                  className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
                 >
-                  <div className="flex items-center justify-between gap-3 text-[11px] text-slate-500 dark:text-slate-400">
-                    <span className={t.speaker === 'user' ? 'text-sky-700 dark:text-sky-300 font-semibold' : 'text-emerald-700 dark:text-emerald-300 font-semibold'}>
-                      {t.roleName}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {typeof t.turnScore === 'number' && (
-                        <span className="font-mono text-amber-700 dark:text-amber-300 font-semibold">{t.turnScore}/100</span>
-                      )}
-                      {t.speaker === 'ai' && (
-                        <button
-                          type="button"
-                          onClick={() => playTtsAudio(t.text, { accent: voiceAccent }).catch(() => {})}
-                          className="text-sky-600 dark:text-sky-300 hover:text-sky-700 dark:hover:text-sky-200 cursor-pointer"
-                          title="Nghe lại câu AI"
-                        >
-                          <Volume2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="text-slate-900 dark:text-slate-100">{t.text}</div>
-                  {effectiveLanguageMode === 'bilingual' && t.translationVi && (
-                    <div className="text-xs text-slate-500 dark:text-slate-400">{t.translationVi}</div>
-                  )}
-                  {t.coachingVi && (
-                    <div className="text-xs text-amber-700 dark:text-amber-300">
-                      {effectiveLanguageMode === 'english_only' ? 'Coach: ' : 'Góp ý: '}
-                      {t.coachingVi}
-                    </div>
-                  )}
-                  {t.betterAlternativeEn && (
-                    <div className="text-xs text-emerald-700 dark:text-emerald-300">
-                      {effectiveLanguageMode === 'english_only' ? 'More natural: ' : 'Cách nói tự nhiên hơn: '}"
-                      {t.betterAlternativeEn}"
-                    </div>
-                  )}
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                  Đổi vai
+                </button>
+                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-md p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => updateVoiceExpressive(true)}
+                    className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                      voiceExpressive
+                        ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Cảm xúc
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateVoiceExpressive(false)}
+                    className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                      !voiceExpressive
+                        ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Chuẩn rõ
+                  </button>
                 </div>
               </div>
-            ))}
+              <button
+                type="button"
+                onClick={finishLessonRoleplay}
+                disabled={evaluatingRoleplay || turns.filter((t) => t.speaker === 'user').length === 0}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                {evaluatingRoleplay ? 'Đang tổng kết...' : 'Hoàn thành & Tổng kết bài học'}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 rounded-lg text-xs">
+                <button
+                  type="button"
+                  onClick={() => switchLessonRoleplayPhase('dialogue_qa')}
+                  className={`px-2.5 py-1.5 rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    roleplayPhase === 'dialogue_qa'
+                      ? 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Bước 1 · Nhập vai theo hội thoại mẫu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchLessonRoleplayPhase('free_roleplay')}
+                  className={`px-2.5 py-1.5 rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    roleplayPhase === 'free_roleplay'
+                      ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Bước 2 · Hỏi đáp tự do với AI
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                {roleplayPhase === 'dialogue_qa' && (
+                  <button
+                    type="button"
+                    onClick={() => startLessonScriptedRoleplay(activeLesson, rolesSwapped, true, true)}
+                    className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-md font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Nhập vai lại từ đầu
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowRoleplayDialogueRef((v) => !v)}
+                  className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-md font-medium text-sky-700 dark:text-sky-300 cursor-pointer"
+                >
+                  {showRoleplayDialogueRef
+                    ? 'Ẩn hội thoại mẫu'
+                    : `Hội thoại mẫu (${activeLesson.dialogue.length} câu)`}
+                </button>
+                {lessonDialogueScript && roleplayPhase === 'dialogue_qa' && (
+                  <span className="text-slate-500 dark:text-slate-400 font-mono">
+                    {Math.min(scriptCursor, lessonDialogueScript.items.length)}/{lessonDialogueScript.items.length}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {showRoleplayDialogueRef && (
+            <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2 max-h-60 overflow-y-auto">
+              <div className="text-xs font-semibold text-[#243658] dark:text-slate-200">
+                Kịch bản hội thoại mẫu ({activeLesson.dialogue.length} câu) — bấm biểu tượng lưu để giữ câu thoại hay:
+              </div>
+              {activeLesson.dialogue.map((line, idx) => {
+                const lineSaved = isDialogueLineSaved(savedWords, line.en);
+                const isCurrentCue = roleplayPhase === 'dialogue_qa' && currentScriptItem?.index === idx;
+                return (
+                  <div
+                    key={idx}
+                    className={`rounded-lg p-2.5 border text-xs flex items-start justify-between gap-2 ${
+                      isCurrentCue
+                        ? 'bg-sky-50 border-sky-400 dark:bg-sky-950/40 dark:border-sky-500'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+                    }`}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="font-semibold text-sky-700 dark:text-sky-300">
+                        #{idx + 1} · {line.speaker}
+                      </div>
+                      <div className="text-slate-900 dark:text-slate-100">{line.en}</div>
+                      {effectiveLanguageMode === 'bilingual' && line.vi && (
+                        <div className="text-slate-500 dark:text-slate-400">{line.vi}</div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={lineSaved}
+                        onClick={() => handleSaveSampleLine(line)}
+                        className={`p-1.5 rounded cursor-pointer ${
+                          lineSaved
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-300'
+                        }`}
+                        title={lineSaved ? 'Đã lưu câu thoại mẫu' : 'Lưu câu thoại mẫu'}
+                      >
+                        {lineSaved ? <BookmarkCheck className="w-3.5 h-3.5" /> : <BookmarkPlus className="w-3.5 h-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const gender = idx % 2 === 0 ? 'female' : 'male';
+                          const speechMeta = buildLineSpeechStyle(line, {
+                            accent: voiceAccent,
+                            gender,
+                            expressive: voiceExpressive,
+                            contextTitle: activeLesson.titleEn,
+                          });
+                          playTtsAudio(line.en, {
+                            accent: voiceAccent,
+                            gender,
+                            style: speechMeta.style,
+                            emotion: speechMeta.emotion,
+                            expressive: voiceExpressive,
+                          }).catch(() => {});
+                        }}
+                        className="p-1.5 text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 cursor-pointer"
+                        title="Nghe câu mẫu"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
+            {turns.map((t, i) => {
+              const turnSaved = isDialogueLineSaved(savedWords, t.text);
+              return (
+                <div key={i} className={`flex flex-col ${t.speaker === 'user' ? 'items-end' : 'items-start'}`}>
+                  <div
+                    className={`max-w-[88%] rounded-xl p-3.5 border text-sm space-y-1.5 ${
+                      t.speaker === 'user'
+                        ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-200 dark:border-sky-500/40'
+                        : 'bg-slate-50 dark:bg-slate-900/80 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span className={t.speaker === 'user' ? 'text-sky-700 dark:text-sky-300 font-semibold' : 'text-emerald-700 dark:text-emerald-300 font-semibold'}>
+                        {t.roleName}
+                        {t.phase && (
+                          <span className="ml-1.5 font-normal text-slate-400 dark:text-slate-500">
+                            · {t.phase === 'dialogue_qa' ? 'Hội thoại mẫu' : 'Hỏi đáp tự do'}
+                          </span>
+                        )}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {typeof t.turnScore === 'number' && (
+                          <span className="font-mono text-amber-700 dark:text-amber-300 font-semibold">{t.turnScore}/100</span>
+                        )}
+                        {(t.phase === 'dialogue_qa' || t.speaker === 'ai') && (
+                          <button
+                            type="button"
+                            disabled={turnSaved}
+                            onClick={() =>
+                              handleSaveSampleLine({
+                                speaker: t.roleName,
+                                en: t.text,
+                                vi: t.translationVi || t.text,
+                                ipa: t.ipa || '',
+                                focusPhoneme: t.focusPhoneme || '',
+                              })
+                            }
+                            className={`cursor-pointer ${
+                              turnSaved
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-300'
+                            }`}
+                            title={turnSaved ? 'Đã lưu câu thoại mẫu' : 'Lưu câu thoại này vào Sổ tay'}
+                          >
+                            {turnSaved ? <BookmarkCheck className="w-3.5 h-3.5" /> : <BookmarkPlus className="w-3.5 h-3.5" />}
+                          </button>
+                        )}
+                        {t.speaker === 'ai' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const speechMeta = buildLineSpeechStyle(
+                                { speaker: t.roleName, en: t.text },
+                                {
+                                  accent: voiceAccent,
+                                  gender: 'female',
+                                  expressive: voiceExpressive,
+                                  contextTitle: activeLesson.titleEn,
+                                },
+                              );
+                              playTtsAudio(t.text, {
+                                accent: voiceAccent,
+                                style: t.voiceStyle || speechMeta.style,
+                                emotion: speechMeta.emotion,
+                                expressive: voiceExpressive,
+                              }).catch(() => {});
+                            }}
+                            className="text-sky-600 dark:text-sky-300 hover:text-sky-700 dark:hover:text-sky-200 cursor-pointer"
+                            title="Nghe lại câu AI"
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <ClickableTranscript
+                      text={t.text}
+                      onWordClick={onLookupWord}
+                      className="text-slate-900 dark:text-slate-100"
+                    />
+                    {effectiveLanguageMode === 'bilingual' && t.translationVi && (
+                      <div className="text-xs text-slate-500 dark:text-slate-400">{t.translationVi}</div>
+                    )}
+                    {t.coachingVi && (
+                      <div className="text-xs text-amber-700 dark:text-amber-300">
+                        {effectiveLanguageMode === 'english_only' ? 'Coach: ' : 'Góp ý: '}
+                        {t.coachingVi}
+                      </div>
+                    )}
+                    {t.betterAlternativeEn && (
+                      <div className="text-xs text-emerald-700 dark:text-emerald-300">
+                        {t.phase === 'dialogue_qa'
+                          ? effectiveLanguageMode === 'english_only'
+                            ? 'Sample line: '
+                            : 'Câu thoại chuẩn: '
+                          : effectiveLanguageMode === 'english_only'
+                            ? 'More natural: '
+                            : 'Cách nói tự nhiên hơn: '}
+                        "{t.betterAlternativeEn}"
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
 
             {pendingRoleplayUserText && (
               <div className="flex flex-col items-end">
                 <div className="max-w-[88%] rounded-xl p-3.5 border bg-sky-50 dark:bg-sky-500/10 border-sky-200 dark:border-sky-500/40 text-sm space-y-1">
                   <div className="text-[11px] text-sky-700 dark:text-sky-300 font-semibold flex items-center gap-1.5">
                     <Sparkles className="w-3 h-3 animate-spin" />
-                    <span>{activeLesson.userRole} · Đang xử lý lượt nói...</span>
+                    <span>{currentScriptItem ? currentScriptItem.line.speaker : effectiveUserRole} · Đang xử lý lượt nói...</span>
                   </div>
                   <div className="text-slate-800 dark:text-slate-200">{pendingRoleplayUserText}</div>
                 </div>
@@ -1496,6 +2297,107 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
 
             <div ref={roleplayBottomRef} />
           </div>
+
+          {/* Active Character Script Cue for Sample-Dialogue Roleplay */}
+          {roleplayPhase === 'dialogue_qa' && currentScriptItem && currentScriptItem.actor === 'user' && (() => {
+            const cueSaved = isDialogueLineSaved(savedWords, currentScriptItem.line.en);
+            return (
+              <div className="bg-sky-50/90 dark:bg-sky-950/35 border border-sky-200 dark:border-sky-700/60 rounded-xl p-3.5 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-[#243658] dark:text-sky-200">
+                    Đến lượt vai <span className="text-sky-700 dark:text-sky-300">{currentScriptItem.line.speaker}</span> · Câu #{currentScriptItem.index + 1}/{lessonDialogueScript?.items.length ?? activeLesson.dialogue.length}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowScriptHint((v) => !v)}
+                      className="px-2 py-1 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {showScriptHint ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                      {showScriptHint ? 'Ẩn câu mẫu' : 'Hiện câu mẫu'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const speechMeta = buildLineSpeechStyle(currentScriptItem.line, {
+                          accent: voiceAccent,
+                          gender: 'male',
+                          expressive: voiceExpressive,
+                          contextTitle: activeLesson.titleEn,
+                        });
+                        playTtsAudio(currentScriptItem.line.en, {
+                          accent: voiceAccent,
+                          style: speechMeta.style,
+                          emotion: speechMeta.emotion,
+                          expressive: voiceExpressive,
+                        }).catch(() => {});
+                      }}
+                      className="px-2 py-1 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sky-700 dark:text-sky-300 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Volume2 className="w-3 h-3" />
+                      Nghe mẫu
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cueSaved}
+                      onClick={() => handleSaveSampleLine(currentScriptItem.line)}
+                      className={`px-2 py-1 rounded border inline-flex items-center gap-1 cursor-pointer ${
+                        cueSaved
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-700 dark:text-emerald-300'
+                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {cueSaved ? <BookmarkCheck className="w-3 h-3" /> : <BookmarkPlus className="w-3 h-3" />}
+                      {cueSaved ? 'Đã lưu' : 'Lưu câu thoại'}
+                    </button>
+                  </div>
+                </div>
+
+                {showScriptHint ? (
+                  <div className="space-y-1">
+                    <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                      "{currentScriptItem.line.en}"
+                    </div>
+                    {effectiveLanguageMode === 'bilingual' && currentScriptItem.line.vi && (
+                      <div className="text-slate-600 dark:text-slate-300">{currentScriptItem.line.vi}</div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-slate-600 dark:text-slate-300 italic">
+                    {currentScriptItem.line.vi
+                      ? `Gợi ý ý nghĩa: "${currentScriptItem.line.vi}" — Hãy tự nói câu tiếng Anh của nhân vật!`
+                      : 'Đang ẩn câu mẫu — hãy tự nói lại câu thoại của nhân vật bằng tiếng Anh.'}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {roleplayPhase === 'dialogue_qa' && dialogueQaReadyForNext && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-200 dark:border-emerald-700/60 rounded-lg px-3.5 py-2.5 text-xs">
+              <span className="text-emerald-800 dark:text-emerald-200 font-medium">
+                Bạn đã nhập vai trọn vẹn đoạn hội thoại mẫu! Muốn đổi vai tập lại hay sang hỏi đáp tự do?
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSwapLessonRoles}
+                  className="px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 font-medium rounded-md inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  Đổi vai tập lại
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchLessonRoleplayPhase('free_roleplay')}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 font-semibold rounded-md inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                >
+                  Sang Bước 2: Hỏi đáp tự do với AI
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
 
           {isRecording && (
             <div className="bg-sky-50 dark:bg-slate-900/80 border border-sky-300 dark:border-sky-500/40 rounded-lg px-3.5 py-2.5 text-xs space-y-1">
@@ -1544,7 +2446,9 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 ? 'Đang nhận diện & phản hồi...'
                 : isRecording
                   ? 'Dừng & Gửi'
-                  : 'Nói nhập vai'}
+                  : roleplayPhase === 'dialogue_qa' && currentScriptItem
+                    ? 'Nói câu thoại của bạn'
+                    : 'Nói nhập vai'}
             </button>
             {isRecording && <WaveformMeter level={micLevel} active={isRecording} />}
             <form
@@ -1558,7 +2462,11 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 type="text"
                 value={textInput}
                 onChange={(e) => setTextInput(e.target.value)}
-                placeholder="Hoặc gõ câu phản hồi..."
+                placeholder={
+                  roleplayPhase === 'dialogue_qa'
+                    ? 'Nói hoặc gõ câu thoại nhân vật của bạn theo mẫu...'
+                    : 'Hoặc gõ câu phản hồi...'
+                }
                 className="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-sky-500 dark:focus:border-sky-400"
               />
               <button
