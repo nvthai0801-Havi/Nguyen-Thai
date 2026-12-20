@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   CalendarClock,
   CheckCircle2,
+  Clock,
   Headphones,
   MessageSquare,
   Mic,
@@ -704,13 +705,26 @@ export const ReflexHubView: React.FC<ReflexHubViewProps> = ({
                         </span>
                       </div>
                     </div>
-                    <span
-                      className={`text-xs font-mono tabular-nums font-bold shrink-0 ${
-                        mastered ? 'text-emerald-700 dark:text-emerald-300' : due ? 'text-amber-700 dark:text-amber-300' : 'text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      Buổi {topic.sessionsCompleted}/3
-                    </span>
+                    <div className="flex flex-col items-end gap-0.5 shrink-0">
+                      <span
+                        className={`text-xs font-mono tabular-nums font-bold ${
+                          mastered ? 'text-emerald-700 dark:text-emerald-300' : due ? 'text-amber-700 dark:text-amber-300' : 'text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        Buổi {topic.sessionsCompleted}/3
+                      </span>
+                      {mastered ? (
+                        <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          Đã hoàn thành
+                        </span>
+                      ) : topic.sessionsCompleted > 0 ? (
+                        <span className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3 shrink-0" />
+                          Đang làm dở
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
 
                   <div className="p-5 space-y-2.5">

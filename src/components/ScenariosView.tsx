@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Eye,
   EyeOff,
   Languages,
@@ -29,6 +30,7 @@ import {
 import { CURRICULUM_CATEGORIES } from '../data/curriculum';
 import { getCategoryBentoStyle, getCategoryImage, getYoutubeThumbnail } from '../data/mediaImages';
 import {
+  ActivityProgressRecord,
   CefrLevel,
   CurriculumTopic,
   LanguageMode,
@@ -65,6 +67,12 @@ import {
   collectConsecutiveAiLines,
   isDialogueLineSaved,
 } from '../utils/roleplayScript';
+import {
+  clearPracticeDraft,
+  loadPracticeDraft,
+  makeActivityItemId,
+  savePracticeDraft,
+} from '../utils/progressStorage';
 import { ClickableTranscript } from './ClickableTranscript';
 import { CategoryArtwork, FeatureCardArtwork } from './MascotIllustrations';
 import { PronunciationResultPanel } from './PronunciationResultPanel';
@@ -73,10 +81,16 @@ import { WaveformMeter } from './WaveformMeter';
 interface ScenariosViewProps {
   scenarios: ScenarioItem[];
   savedWords?: SavedWordRecord[];
+  sessions?: PracticeSessionRecord[];
+  activityProgressMap?: Record<string, ActivityProgressRecord>;
+  progressScopeKey?: string;
   languageMode?: LanguageMode;
   onChangeLanguageMode?: (mode: LanguageMode) => void;
   onCreateCustomScenario: (scenario: ScenarioItem) => Promise<void>;
   onSaveCompletedSession: (session: Omit<PracticeSessionRecord, 'id' | 'createdAtMs'>, xpEarned: number) => Promise<void>;
+  onSaveActivityProgress?: (
+    record: Omit<ActivityProgressRecord, 'itemId' | 'updatedAtMs'> & { rawId: string },
+  ) => Promise<void>;
   onSaveMistake?: (mistake: Omit<MistakeReviewRecord, 'id' | 'createdAtMs' | 'reviewed'>) => Promise<void>;
   onSaveWord?: (entry: Omit<SavedWordRecord, 'id'>) => Promise<void>;
   onLookupWord: (word: string, context: string) => void;
@@ -112,10 +126,14 @@ function getSpeakerAutoGender(lines: ShadowingLine[], idx: number): VoiceGender 
 export const ScenariosView: React.FC<ScenariosViewProps> = ({
   scenarios,
   savedWords = [],
+  sessions = [],
+  activityProgressMap = {},
+  progressScopeKey = 'guest',
   languageMode: propLanguageMode,
   onChangeLanguageMode,
   onCreateCustomScenario,
   onSaveCompletedSession,
+  onSaveActivityProgress,
   onSaveMistake,
   onSaveWord,
   onLookupWord,
@@ -124,9 +142,11 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
   const initialVoicePrefs = getVoicePreferences();
   const [filterLevel, setFilterLevel] = useState<'ALL' | CefrLevel>('ALL');
   const [sourceFilter, setSourceFilter] = useState<'ALL' | 'YOUTUBE'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'in_progress' | 'completed'>('all');
   const [selectedCatId, setSelectedCatId] = useState<string>(CURRICULUM_CATEGORIES[0].id);
   const [topicLevel, setTopicLevel] = useState<CefrLevel>('B1');
   const [launchingTopicId, setLaunchingTopicId] = useState<string | null>(null);
+  const lastScenarioSaveSigRef = useRef<string>('');
 
   const [activeScenario, setActiveScenario] = useState<ScenarioItem | null>(
     () => scenarios.find((s) => s.id === initialScenarioId) || null,
@@ -283,9 +303,45 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
 
   const youtubeScenarioCount = scenarios.filter((s) => Boolean(s.channelSource)).length;
 
+  const getScenarioProgressInfo = (scenarioId: string) => {
+    const act = activityProgressMap[makeActivityItemId('scenario', scenarioId)];
+    const matchingSessions = sessions.filter((ses) => ses.scenarioId === scenarioId);
+    const bestSessionScore = matchingSessions.reduce((acc, s) => Math.max(acc, s.overallScore || 0), 0);
+    if (act?.status === 'completed' || matchingSessions.length > 0) {
+      return {
+        status: 'completed' as const,
+        bestScore: Math.max(act?.bestScore || 0, bestSessionScore),
+        completedCount: act?.completedCount || 0,
+        totalCount: act?.totalCount || 0,
+        lastStage: act?.lastStage || 'rubric',
+      };
+    }
+    if (act?.status === 'in_progress') {
+      return {
+        status: 'in_progress' as const,
+        bestScore: act.bestScore || 0,
+        completedCount: act.completedCount || 0,
+        totalCount: act.totalCount || 0,
+        lastStage: act.lastStage || 'shadowing',
+      };
+    }
+    return {
+      status: 'not_started' as const,
+      bestScore: 0,
+      completedCount: 0,
+      totalCount: 0,
+      lastStage: 'shadowing',
+    };
+  };
+
   const filteredScenarios = scenarios.filter((s) => {
     if (filterLevel !== 'ALL' && s.level !== filterLevel) return false;
     if (sourceFilter === 'YOUTUBE' && !s.channelSource) return false;
+    if (statusFilter !== 'all') {
+      const info = getScenarioProgressInfo(s.id);
+      if (statusFilter === 'completed' && info.status !== 'completed') return false;
+      if (statusFilter === 'in_progress' && info.status !== 'in_progress') return false;
+    }
     return true;
   });
 
@@ -306,25 +362,77 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
   const openScenario = (scenario: ScenarioItem) => {
     stopFullDialoguePlayback();
     setActiveScenario(scenario);
-    setStage('shadowing');
+    const info = getScenarioProgressInfo(scenario.id);
+    const draft = info.status !== 'completed'
+      ? loadPracticeDraft<{
+          stage?: 'shadowing' | 'roleplay';
+          lineIdx?: number;
+          completedLineIndices?: number[];
+          rolesSwapped?: boolean;
+          roleplayPhase?: 'dialogue_qa' | 'free_roleplay';
+          scriptCursor?: number;
+          dialogueQaReadyForNext?: boolean;
+          turns?: RoleplayTurn[];
+        }>(progressScopeKey, `scenario_${scenario.id}`)
+      : null;
+
+    lastScenarioSaveSigRef.current = '';
+    const maxLine = Math.max(0, (scenario.shadowingLines?.length || 1) - 1);
+    setStage(draft?.stage === 'roleplay' ? 'roleplay' : 'shadowing');
     setStage1RightTab('study');
     setStage2RightTab('study');
-    setRolesSwapped(false);
+    setRolesSwapped(Boolean(draft?.rolesSwapped));
     setRoleplayLevel(scenario.level);
-    setRoleplayPhase('dialogue_qa');
-    setScriptCursor(0);
+    setRoleplayPhase(draft?.roleplayPhase === 'free_roleplay' ? 'free_roleplay' : 'dialogue_qa');
+    setScriptCursor(typeof draft?.scriptCursor === 'number' ? draft.scriptCursor : 0);
     setShowScriptHint(true);
-    setDialogueQaReadyForNext(false);
+    setDialogueQaReadyForNext(Boolean(draft?.dialogueQaReadyForNext));
     setLoadingDialogueOpener(false);
-    setLineIdx(0);
+    setLineIdx(typeof draft?.lineIdx === 'number' ? Math.max(0, Math.min(maxLine, draft.lineIdx)) : 0);
     setPronFeedback(null);
-    setCompletedLineIndices([]);
-    setTurns([]);
+    setCompletedLineIndices(Array.isArray(draft?.completedLineIndices) ? draft.completedLineIndices : []);
+    setTurns(Array.isArray(draft?.turns) ? draft.turns.slice(-24) : []);
     setSuggestedHint('');
     setRubric(null);
     setSavedMistakeKeys({});
     setErrorMsg(null);
   };
+
+  useEffect(() => {
+    if (!activeScenario || stage === 'rubric') return;
+    const totalCount = activeScenario.shadowingLines?.length || 0;
+    const userTurnsCount = turns.filter((t) => t.speaker === 'user').length;
+
+    savePracticeDraft(progressScopeKey, `scenario_${activeScenario.id}`, {
+      stage: stage === 'roleplay' ? 'roleplay' : 'shadowing',
+      lineIdx,
+      completedLineIndices,
+      rolesSwapped,
+      roleplayPhase,
+      scriptCursor,
+      dialogueQaReadyForNext,
+      turns: turns.slice(-24),
+    });
+
+    if (!onSaveActivityProgress) return;
+    const info = getScenarioProgressInfo(activeScenario.id);
+    if (info.status === 'completed') return;
+
+    const sig = `${activeScenario.id}|${stage}|${completedLineIndices.length}|${userTurnsCount}|${lineIdx}`;
+    if (lastScenarioSaveSigRef.current === sig) return;
+    lastScenarioSaveSigRef.current = sig;
+
+    void onSaveActivityProgress({
+      rawId: activeScenario.id,
+      itemType: 'scenario',
+      status: 'in_progress',
+      completedCount: completedLineIndices.length + userTurnsCount,
+      totalCount: Math.max(1, totalCount),
+      bestScore: info.bestScore,
+      lastStage: stage,
+      lastIndex: lineIdx,
+    });
+  }, [activeScenario?.id, stage, lineIdx, completedLineIndices.length, turns.length, roleplayPhase, scriptCursor]);
 
   const handleLaunchTopicScenario = async (topic: CurriculumTopic) => {
     setErrorMsg(null);
@@ -957,6 +1065,19 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
       setRubric(evalRes);
       setSavedMistakeKeys({});
       setStage('rubric');
+      clearPracticeDraft(progressScopeKey, `scenario_${activeScenario.id}`);
+      if (onSaveActivityProgress) {
+        void onSaveActivityProgress({
+          rawId: activeScenario.id,
+          itemType: 'scenario',
+          status: 'completed',
+          completedCount: Math.max(completedLineIndices.length, activeScenario.shadowingLines?.length || 0),
+          totalCount: Math.max(1, activeScenario.shadowingLines?.length || 0),
+          bestScore: evalRes.overallScore,
+          lastStage: 'rubric',
+          lastIndex: 0,
+        });
+      }
       await onSaveCompletedSession(
         {
           scenarioId: activeScenario.id,
@@ -1180,6 +1301,33 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               </div>
 
               <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-lg shadow-sm dark:shadow-none">
+                {(
+                  [
+                    { id: 'all', label: 'Mọi trạng thái' },
+                    { id: 'in_progress', label: 'Đang làm dở' },
+                    { id: 'completed', label: 'Đã hoàn thành' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setStatusFilter(opt.id)}
+                    className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap ${
+                      statusFilter === opt.id
+                        ? opt.id === 'completed'
+                          ? 'bg-emerald-600 text-white font-semibold'
+                          : opt.id === 'in_progress'
+                            ? 'bg-amber-500 text-slate-950 font-semibold'
+                            : 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-lg shadow-sm dark:shadow-none">
                 <span className="px-2 text-slate-500 dark:text-slate-400">Giọng:</span>
                 <button
                   type="button"
@@ -1245,10 +1393,17 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
             const catId = matchedCat?.id || 'daily_life';
             const bento = getCategoryBentoStyle(catId);
             const ytThumb = sc.youtubeVideoId ? getYoutubeThumbnail(sc.youtubeVideoId) : null;
+            const prog = getScenarioProgressInfo(sc.id);
             return (
               <div
                 key={sc.id}
-                className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-2xl overflow-hidden flex flex-col justify-between hover:border-[#243658] dark:hover:border-sky-400 transition-all hover:-translate-y-0.5 shadow-xs"
+                className={`bg-white dark:bg-[#1E293B] border rounded-2xl overflow-hidden flex flex-col justify-between hover:border-[#243658] dark:hover:border-sky-400 transition-all hover:-translate-y-0.5 shadow-xs ${
+                  prog.status === 'completed'
+                    ? 'border-emerald-300 dark:border-emerald-700/70'
+                    : prog.status === 'in_progress'
+                      ? 'border-amber-300 dark:border-amber-700/70'
+                      : 'border-slate-200 dark:border-slate-700/80'
+                }`}
               >
                 <div>
                   {ytThumb ? (
@@ -1278,12 +1433,24 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                   )}
 
                   <div className="p-5 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                      <span className="font-mono font-semibold text-sky-700 dark:text-sky-300">{sc.level}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{sc.category}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{sc.shadowingLines.length} câu mẫu</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-semibold text-sky-700 dark:text-sky-300">{sc.level}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{sc.shadowingLines.length} câu mẫu</span>
+                      </div>
+                      {prog.status === 'completed' && (
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-700/60 text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1 font-semibold">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          Đã hoàn thành{prog.bestScore > 0 ? ` (${prog.bestScore}%)` : ''}
+                        </span>
+                      )}
+                      {prog.status === 'in_progress' && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-700/60 text-amber-800 dark:text-amber-300 inline-flex items-center gap-1 font-semibold">
+                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                          Đang làm dở · {prog.lastStage === 'roleplay' ? 'AI Roleplay' : 'Nghe & Nhại'}
+                        </span>
+                      )}
                     </div>
                     {sc.channelSource && (
                       <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
@@ -1301,15 +1468,34 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                   <button
                     type="button"
                     onClick={() => openScenario(sc)}
-                    className="w-full px-4 py-2.5 bg-slate-100 hover:bg-[#243658] hover:text-white dark:bg-slate-800 dark:hover:bg-sky-500 dark:hover:text-slate-950 border border-slate-200 dark:border-slate-600 hover:border-[#243658] dark:hover:border-sky-400 text-[#243658] dark:text-slate-100 text-sm font-semibold rounded-xl transition-colors cursor-pointer"
+                    className={`w-full px-4 py-2.5 text-sm font-semibold rounded-xl transition-colors cursor-pointer ${
+                      prog.status === 'in_progress'
+                        ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                        : prog.status === 'completed'
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          : 'bg-slate-100 hover:bg-[#243658] hover:text-white dark:bg-slate-800 dark:hover:bg-sky-500 dark:hover:text-slate-950 border border-slate-200 dark:border-slate-600 hover:border-[#243658] dark:hover:border-sky-400 text-[#243658] dark:text-slate-100'
+                    }`}
                   >
-                    Nghe mẫu & Nhập vai AI
+                    {prog.status === 'in_progress'
+                      ? 'Tiếp tục luyện'
+                      : prog.status === 'completed'
+                        ? 'Luyện lại tình huống'
+                        : 'Nghe mẫu & Nhập vai AI'}
                   </button>
                 </div>
               </div>
             );
           })}
         </div>
+        {filteredScenarios.length === 0 && (
+          <div className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+            {statusFilter === 'completed'
+              ? 'Chưa có tình huống nào đã hoàn thành.'
+              : statusFilter === 'in_progress'
+                ? 'Không có tình huống nào đang làm dở.'
+                : 'Không tìm thấy tình huống phù hợp bộ lọc hiện tại.'}
+          </div>
+        )}
 
         {/* 50-Topic Instant Roleplay Launcher across 8 Categories */}
         <section className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-2xl p-6 space-y-5 shadow-xs">
@@ -1371,35 +1557,59 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {selectedCurriculumCategory.topics.map((topic) => (
-              <div
-                key={topic.id}
-                className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden flex flex-col justify-between"
-              >
-                <div className="p-4 space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-mono text-sky-700 dark:text-sky-300">Gợi ý {topic.defaultLevel}</span>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {selectedCurriculumCategory.titleEn}
-                    </span>
+            {selectedCurriculumCategory.topics.map((topic) => {
+              const relatedScenarios = scenarios.filter((s) => s.id.startsWith(`topic-${topic.id}-`));
+              const relatedInfos = relatedScenarios.map((s) => getScenarioProgressInfo(s.id));
+              const hasDone = relatedInfos.some((i) => i.status === 'completed');
+              const hasInProg = !hasDone && relatedInfos.some((i) => i.status === 'in_progress');
+              return (
+                <div
+                  key={topic.id}
+                  className={`bg-slate-50 dark:bg-slate-900/70 border rounded-lg overflow-hidden flex flex-col justify-between ${
+                    hasDone
+                      ? 'border-emerald-300 dark:border-emerald-700/70'
+                      : hasInProg
+                        ? 'border-amber-300 dark:border-amber-700/70'
+                        : 'border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  <div className="p-4 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-mono text-sky-700 dark:text-sky-300">Gợi ý {topic.defaultLevel}</span>
+                      {hasDone ? (
+                        <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          Đã hoàn thành
+                        </span>
+                      ) : hasInProg ? (
+                        <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3 shrink-0" />
+                          Đang làm dở
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {selectedCurriculumCategory.titleEn}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">{topic.titleVi}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">{topic.titleEn}</div>
                   </div>
-                  <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">{topic.titleVi}</div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400">{topic.titleEn}</div>
+                  <div className="px-4 pb-4">
+                    <button
+                      type="button"
+                      onClick={() => handleLaunchTopicScenario(topic)}
+                      disabled={launchingTopicId !== null}
+                      className="w-full px-3 py-2 bg-white hover:bg-[#243658] hover:text-white dark:bg-slate-800 dark:hover:bg-sky-500 dark:hover:text-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-medium text-[#243658] dark:text-slate-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {launchingTopicId === topic.id
+                        ? 'AI đang chuẩn bị...'
+                        : `Mở tình huống (${topicLevel})`}
+                    </button>
+                  </div>
                 </div>
-                <div className="px-4 pb-4">
-                  <button
-                    type="button"
-                    onClick={() => handleLaunchTopicScenario(topic)}
-                    disabled={launchingTopicId !== null}
-                    className="w-full px-3 py-2 bg-white hover:bg-[#243658] hover:text-white dark:bg-slate-800 dark:hover:bg-sky-500 dark:hover:text-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-medium text-[#243658] dark:text-slate-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    {launchingTopicId === topic.id
-                      ? 'AI đang chuẩn bị...'
-                      : `Mở tình huống (${topicLevel})`}
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       </div>

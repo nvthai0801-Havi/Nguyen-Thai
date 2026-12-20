@@ -196,6 +196,9 @@
         "quizScore": { "type": "integer" },
         "speakingScore": { "type": "integer" },
         "roleplayScore": { "type": "integer" },
+        "status": { "type": "string", "enum": ["in_progress", "completed"] },
+        "currentStep": { "type": "string", "maxLength": 40 },
+        "completedSteps": { "type": "integer" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "lessonKey", "categoryId", "topicTitle", "level", "quizScore", "speakingScore", "roleplayScore", "updatedAt"]
@@ -255,6 +258,35 @@
         "lastReviewedDate",
         "updatedAt"
       ]
+    },
+    "ActivityProgress": {
+      "title": "ActivityProgress",
+      "description": "In-progress and completed state across scenarios, media shadowing/dictation, and reflex items.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemType": { "type": "string", "enum": ["scenario", "media", "reflex", "lesson"] },
+        "status": { "type": "string", "enum": ["in_progress", "completed"] },
+        "completedCount": { "type": "integer" },
+        "totalCount": { "type": "integer" },
+        "bestScore": { "type": "integer" },
+        "lastStage": { "type": "string", "maxLength": 40 },
+        "lastIndex": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "itemId",
+        "itemType",
+        "status",
+        "completedCount",
+        "totalCount",
+        "bestScore",
+        "lastStage",
+        "lastIndex",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -305,6 +337,10 @@
     "/users/{userId}/vocabProgress/{wordId}": {
       "schema": { "$ref": "#/entities/VocabSrsProgress" },
       "description": "Spaced repetition scheduling and frequently-missed word analytics per vocabulary word."
+    },
+    "/users/{userId}/activityProgress/{itemId}": {
+      "schema": { "$ref": "#/entities/ActivityProgress" },
+      "description": "Unified in-progress and completed tracking across scenarios, shadowing/dictation media, and reflex lessons."
     }
   }
 }

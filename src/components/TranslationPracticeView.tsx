@@ -4,6 +4,7 @@ import {
   BookmarkCheck,
   BookmarkPlus,
   CheckCircle2,
+  Clock,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -1427,19 +1428,18 @@ export const TranslationPracticeView: React.FC<TranslationPracticeViewProps> = (
                             : item.vi}
                       </div>
                     </div>
-                    <div className="shrink-0 flex items-center gap-1.5">
-                      {prog && (
-                        <span
-                          className={`text-[11px] font-mono tabular-nums ${
-                            prog.bestScore >= 70 ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'
-                          }`}
-                        >
-                          {prog.bestScore}
+                    <div className="shrink-0 flex flex-col items-end gap-0.5">
+                      {prog && prog.bestScore >= 70 ? (
+                        <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1 whitespace-nowrap">
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          Đã hoàn thành ({prog.bestScore})
                         </span>
-                      )}
-                      {prog && prog.bestScore >= 70 && (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      )}
+                      ) : prog ? (
+                        <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 inline-flex items-center gap-1 whitespace-nowrap">
+                          <Clock className="w-3 h-3 shrink-0" />
+                          Đang làm dở ({prog.bestScore})
+                        </span>
+                      ) : null}
                     </div>
                   </button>
                 );

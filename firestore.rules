@@ -272,7 +272,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'lessonKey', 'categoryId', 'topicTitle', 'level',
-          'quizScore', 'speakingScore', 'roleplayScore', 'updatedAt'
+          'quizScore', 'speakingScore', 'roleplayScore',
+          'status', 'currentStep', 'completedSteps', 'updatedAt'
         ])
         && isValidId(data.uid)
         && data.uid == request.auth.uid
@@ -283,6 +284,33 @@ service cloud.firestore {
         && data.quizScore is int && data.quizScore >= 0 && data.quizScore <= 100
         && data.speakingScore is int && data.speakingScore >= 0 && data.speakingScore <= 100
         && data.roleplayScore is int && data.roleplayScore >= 0 && data.roleplayScore <= 100
+        && (!('status' in data) || (data.status is string && data.status in ['in_progress', 'completed']))
+        && (!('currentStep' in data) || (data.currentStep is string && data.currentStep.size() <= 40))
+        && (!('completedSteps' in data) || (data.completedSteps is int && data.completedSteps >= 0 && data.completedSteps <= 20))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivityProgress(data) {
+      return data.keys().hasAll([
+          'uid', 'itemId', 'itemType', 'status',
+          'completedCount', 'totalCount', 'bestScore',
+          'lastStage', 'lastIndex', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'itemId', 'itemType', 'status',
+          'completedCount', 'totalCount', 'bestScore',
+          'lastStage', 'lastIndex', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidId(data.itemId)
+        && data.itemType is string && data.itemType in ['scenario', 'media', 'reflex', 'lesson']
+        && data.status is string && data.status in ['in_progress', 'completed']
+        && data.completedCount is int && data.completedCount >= 0 && data.completedCount <= 5000
+        && data.totalCount is int && data.totalCount >= 0 && data.totalCount <= 5000
+        && data.bestScore is int && data.bestScore >= 0 && data.bestScore <= 100
+        && data.lastStage is string && data.lastStage.size() <= 40
+        && data.lastIndex is int && data.lastIndex >= 0 && data.lastIndex <= 5000
         && data.updatedAt is timestamp;
     }
 
@@ -496,7 +524,8 @@ service cloud.firestore {
           && incoming().lessonKey == existing().lessonKey
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'quizScore', 'speakingScore', 'roleplayScore', 'updatedAt'
+            'quizScore', 'speakingScore', 'roleplayScore',
+            'status', 'currentStep', 'completedSteps', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(lessonKey) && isOwner(userId);
       }
@@ -537,6 +566,26 @@ service cloud.firestore {
             'lastResult', 'nextReviewDate', 'lastReviewedDate', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(wordId) && isOwner(userId);
+      }
+
+      match /activityProgress/{itemId} {
+        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(itemId) && isOwner(userId)
+          && isValidActivityProgress(incoming())
+          && incoming().itemId == itemId
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(itemId) && isOwner(userId)
+          && isValidActivityProgress(incoming())
+          && incoming().uid == existing().uid
+          && incoming().itemId == existing().itemId
+          && incoming().itemType == existing().itemType
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'completedCount', 'totalCount', 'bestScore',
+            'lastStage', 'lastIndex', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
       }
     }
   }

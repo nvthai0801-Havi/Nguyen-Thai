@@ -59,6 +59,7 @@ import {
 } from './data/presets';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
 import {
+  ActivityProgressRecord,
   CefrLevel,
   DailyChunkData,
   LanguageMode,
@@ -77,6 +78,17 @@ import {
   VocabSrsRecord,
 } from './types';
 import { addDaysToDateKey, apiPost, getLocalDateKey } from './utils/audio';
+import {
+  isLessonCompleted,
+  loadLocalActivityProgress,
+  loadLocalLessonProgress,
+  makeActivityItemId,
+  mergeActivityProgressMaps,
+  mergeActivityProgressRecord,
+  mergeLessonProgressLists,
+  saveLocalActivityProgress,
+  saveLocalLessonProgress,
+} from './utils/progressStorage';
 import {
   loadSyncedShadowingCache,
   mergeShadowingLessons,
@@ -201,7 +213,12 @@ export default function App() {
     mergeShadowingLessons(PRESET_SHADOWING_LESSONS, loadSyncedShadowingCache()),
   );
   const [sessions, setSessions] = useState<PracticeSessionRecord[]>([]);
-  const [lessonProgress, setLessonProgress] = useState<LessonProgressRecord[]>([]);
+  const [lessonProgress, setLessonProgress] = useState<LessonProgressRecord[]>(() =>
+    loadLocalLessonProgress('guest'),
+  );
+  const [activityProgressMap, setActivityProgressMap] = useState<Record<string, ActivityProgressRecord>>(() =>
+    loadLocalActivityProgress('guest'),
+  );
   const [translationProgress, setTranslationProgress] = useState<TranslationProgressRecord[]>([]);
   const [mistakeReviews, setMistakeReviews] = useState<MistakeReviewRecord[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntryData[]>([]);
@@ -517,11 +534,47 @@ export default function App() {
             quizScore: data.quizScore,
             speakingScore: data.speakingScore,
             roleplayScore: data.roleplayScore,
+            status: data.status === 'in_progress' ? 'in_progress' : 'completed',
+            currentStep: typeof data.currentStep === 'string' ? data.currentStep : undefined,
+            completedSteps: typeof data.completedSteps === 'number' ? data.completedSteps : undefined,
+            updatedAtMs: data.updatedAt?.toMillis?.() || undefined,
           };
         });
-        setLessonProgress(list);
+        setLessonProgress((prev) => {
+          const merged = mergeLessonProgressLists(list, prev.length > 0 ? [] : loadLocalLessonProgress(uid));
+          saveLocalLessonProgress(uid, merged);
+          return merged;
+        });
       },
       (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/lessonProgress`),
+    );
+
+    const unsubActivityProgress = onSnapshot(
+      query(collection(db, `users/${uid}/activityProgress`), where('uid', '==', uid), limit(500)),
+      (snap) => {
+        const remoteMap: Record<string, ActivityProgressRecord> = {};
+        for (const d of snap.docs) {
+          const data = d.data();
+          const itemId = typeof data.itemId === 'string' ? data.itemId : d.id;
+          remoteMap[itemId] = {
+            itemId,
+            itemType: data.itemType,
+            status: data.status === 'completed' ? 'completed' : 'in_progress',
+            completedCount: Number(data.completedCount) || 0,
+            totalCount: Number(data.totalCount) || 0,
+            bestScore: Number(data.bestScore) || 0,
+            lastStage: typeof data.lastStage === 'string' ? data.lastStage : '',
+            lastIndex: Number(data.lastIndex) || 0,
+            updatedAtMs: data.updatedAt?.toMillis?.() || undefined,
+          };
+        }
+        setActivityProgressMap(() => {
+          const merged = mergeActivityProgressMaps(remoteMap, loadLocalActivityProgress(uid));
+          saveLocalActivityProgress(uid, merged);
+          return merged;
+        });
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/activityProgress`),
     );
 
     const unsubTranslationProgress = onSnapshot(
@@ -581,6 +634,7 @@ export default function App() {
       unsubWords();
       unsubMistakes();
       unsubLessonProgress();
+      unsubActivityProgress();
       unsubTranslationProgress();
       unsubVocabProgress();
     };
@@ -995,18 +1049,60 @@ export default function App() {
   };
 
   const handleSaveLessonProgress = async (progress: LessonProgressRecord, xpEarned: number) => {
-    setLessonProgress((prev) => [
-      progress,
-      ...prev.filter((p) => p.lessonKey !== progress.lessonKey),
-    ]);
+    const scope = user?.uid || 'guest';
+    const nextStatus = progress.status === 'in_progress' ? 'in_progress' : 'completed';
+    const cleanStep = (progress.currentStep || (nextStatus === 'completed' ? 'summary' : 'intro')).slice(0, 40);
+    const cleanSteps = Math.max(0, Math.min(20, Math.round(progress.completedSteps ?? (nextStatus === 'completed' ? 8 : 1))));
+    const nowMs = Date.now();
+
+    let resolvedRecord: LessonProgressRecord = {
+      ...progress,
+      quizScore: Math.max(0, Math.min(100, Math.round(progress.quizScore || 0))),
+      speakingScore: Math.max(0, Math.min(100, Math.round(progress.speakingScore || 0))),
+      roleplayScore: Math.max(0, Math.min(100, Math.round(progress.roleplayScore || 0))),
+      status: nextStatus,
+      currentStep: cleanStep,
+      completedSteps: cleanSteps,
+      updatedAtMs: nowMs,
+    };
+
+    setLessonProgress((prev) => {
+      const existing = prev.find((p) => p.lessonKey === progress.lessonKey);
+      if (existing && isLessonCompleted(existing) && nextStatus === 'in_progress') {
+        resolvedRecord = {
+          ...existing,
+          quizScore: Math.max(existing.quizScore || 0, resolvedRecord.quizScore),
+          speakingScore: Math.max(existing.speakingScore || 0, resolvedRecord.speakingScore),
+          roleplayScore: Math.max(existing.roleplayScore || 0, resolvedRecord.roleplayScore),
+          status: 'completed',
+          updatedAtMs: nowMs,
+        };
+      } else if (existing) {
+        resolvedRecord = {
+          ...resolvedRecord,
+          quizScore: Math.max(existing.quizScore || 0, resolvedRecord.quizScore),
+          speakingScore: Math.max(existing.speakingScore || 0, resolvedRecord.speakingScore),
+          roleplayScore: Math.max(existing.roleplayScore || 0, resolvedRecord.roleplayScore),
+          completedSteps: Math.max(existing.completedSteps || 0, cleanSteps),
+          status: isLessonCompleted(existing) || nextStatus === 'completed' ? 'completed' : 'in_progress',
+        };
+      }
+      const nextList = [
+        resolvedRecord,
+        ...prev.filter((p) => p.lessonKey !== progress.lessonKey),
+      ];
+      saveLocalLessonProgress(scope, nextList);
+      return nextList;
+    });
+
     if (!user) return;
     const key = makeDocKey(progress.lessonKey);
     const ref = doc(db, `users/${user.uid}/lessonProgress`, key);
     try {
       const snap = await getDoc(ref);
-      const qScore = Math.max(0, Math.min(100, Math.round(progress.quizScore)));
-      const sScore = Math.max(0, Math.min(100, Math.round(progress.speakingScore)));
-      const rScore = Math.max(0, Math.min(100, Math.round(progress.roleplayScore)));
+      const qScore = Math.max(0, Math.min(100, Math.round(resolvedRecord.quizScore)));
+      const sScore = Math.max(0, Math.min(100, Math.round(resolvedRecord.speakingScore)));
+      const rScore = Math.max(0, Math.min(100, Math.round(resolvedRecord.roleplayScore)));
 
       if (!snap.exists()) {
         await setDoc(ref, {
@@ -1018,19 +1114,112 @@ export default function App() {
           quizScore: qScore,
           speakingScore: sScore,
           roleplayScore: rScore,
+          status: resolvedRecord.status,
+          currentStep: cleanStep,
+          completedSteps: Math.max(0, Math.min(20, Math.round(resolvedRecord.completedSteps ?? 1))),
           updatedAt: serverTimestamp(),
         });
       } else {
+        const existingData = snap.data();
+        const existingCompleted = existingData.status !== 'in_progress';
+        const finalStatus = existingCompleted || nextStatus === 'completed' ? 'completed' : 'in_progress';
         await updateDoc(ref, {
-          quizScore: qScore,
-          speakingScore: sScore,
-          roleplayScore: rScore,
+          quizScore: Math.max(Number(existingData.quizScore) || 0, qScore),
+          speakingScore: Math.max(Number(existingData.speakingScore) || 0, sScore),
+          roleplayScore: Math.max(Number(existingData.roleplayScore) || 0, rScore),
+          status: finalStatus,
+          currentStep: existingCompleted && nextStatus === 'in_progress'
+            ? (typeof existingData.currentStep === 'string' ? existingData.currentStep : 'summary')
+            : cleanStep,
+          completedSteps: Math.max(
+            Number(existingData.completedSteps) || (existingCompleted ? 8 : 0),
+            Math.max(0, Math.min(20, Math.round(resolvedRecord.completedSteps ?? 1))),
+          ),
           updatedAt: serverTimestamp(),
         });
       }
-      await awardXpAndStreak(xpEarned, rScore, true);
+      if (nextStatus === 'completed' && xpEarned > 0) {
+        await awardXpAndStreak(xpEarned, rScore, true);
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/lessonProgress/${key}`);
+    }
+  };
+
+  const handleSaveActivityProgress = async (
+    record: Omit<ActivityProgressRecord, 'itemId' | 'updatedAtMs'> & { rawId: string },
+  ) => {
+    const scope = user?.uid || 'guest';
+    const itemId = makeActivityItemId(record.itemType, record.rawId);
+    const incoming: ActivityProgressRecord = {
+      itemId,
+      itemType: record.itemType,
+      status: record.status === 'completed' ? 'completed' : 'in_progress',
+      completedCount: Math.max(0, Math.min(5000, Math.round(record.completedCount || 0))),
+      totalCount: Math.max(0, Math.min(5000, Math.round(record.totalCount || 0))),
+      bestScore: Math.max(0, Math.min(100, Math.round(record.bestScore || 0))),
+      lastStage: (record.lastStage || '').slice(0, 40),
+      lastIndex: Math.max(0, Math.min(5000, Math.round(record.lastIndex || 0))),
+      updatedAtMs: Date.now(),
+    };
+
+    let mergedRecord: ActivityProgressRecord = incoming;
+    let shouldPersistRemote = true;
+    setActivityProgressMap((prev) => {
+      const existing = prev[itemId];
+      mergedRecord = mergeActivityProgressRecord(existing, incoming);
+      if (
+        existing &&
+        existing.status === mergedRecord.status &&
+        existing.completedCount === mergedRecord.completedCount &&
+        existing.totalCount === mergedRecord.totalCount &&
+        existing.bestScore === mergedRecord.bestScore &&
+        existing.lastStage === mergedRecord.lastStage &&
+        existing.lastIndex === mergedRecord.lastIndex
+      ) {
+        shouldPersistRemote = false;
+        return prev;
+      }
+      const next = { ...prev, [itemId]: mergedRecord };
+      saveLocalActivityProgress(scope, next);
+      return next;
+    });
+
+    if (!user || !shouldPersistRemote) return;
+    const ref = doc(db, `users/${user.uid}/activityProgress`, itemId);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          uid: user.uid,
+          itemId,
+          itemType: mergedRecord.itemType,
+          status: mergedRecord.status,
+          completedCount: mergedRecord.completedCount,
+          totalCount: mergedRecord.totalCount,
+          bestScore: mergedRecord.bestScore,
+          lastStage: mergedRecord.lastStage,
+          lastIndex: mergedRecord.lastIndex,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const existingData = snap.data();
+        const finalStatus =
+          existingData.status === 'completed' || mergedRecord.status === 'completed'
+            ? 'completed'
+            : 'in_progress';
+        await updateDoc(ref, {
+          status: finalStatus,
+          completedCount: Math.max(Number(existingData.completedCount) || 0, mergedRecord.completedCount),
+          totalCount: Math.max(Number(existingData.totalCount) || 0, mergedRecord.totalCount),
+          bestScore: Math.max(Number(existingData.bestScore) || 0, mergedRecord.bestScore),
+          lastStage: mergedRecord.lastStage,
+          lastIndex: mergedRecord.lastIndex,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/activityProgress/${itemId}`);
     }
   };
 
@@ -1965,7 +2154,7 @@ export default function App() {
                 loadingChunk={loadingChunk}
                 dailyChunkError={dailyChunkError}
                 dueReviewCount={dueReviewCount}
-                lessonProgressCount={lessonProgress.length}
+                lessonProgressCount={lessonProgress.filter((p) => isLessonCompleted(p)).length}
                 savedWordsCount={savedWords.length}
                 pendingMistakesCount={pendingMistakesCount}
                 selectedTopic={dailyTopic}
@@ -2005,6 +2194,7 @@ export default function App() {
                 recommendedLevel={userProfile?.estimatedLevel || dailyLevel}
                 preferredCategories={userProfile?.preferredCategories || []}
                 lessonProgress={lessonProgress}
+                progressScopeKey={user?.uid || 'guest'}
                 savedWords={savedWords}
                 languageMode={languageMode}
                 onChangeLanguageMode={handleChangeLanguageMode}
@@ -2038,10 +2228,14 @@ export default function App() {
                 scenarios={allScenarios}
                 initialScenarioId={selectedScenarioId}
                 savedWords={savedWords}
+                sessions={sessions}
+                activityProgressMap={activityProgressMap}
+                progressScopeKey={user?.uid || 'guest'}
                 languageMode={languageMode}
                 onChangeLanguageMode={handleChangeLanguageMode}
                 onCreateCustomScenario={handleCreateCustomScenario}
                 onSaveCompletedSession={handleSaveCompletedSession}
+                onSaveActivityProgress={handleSaveActivityProgress}
                 onSaveMistake={handleSaveMistake}
                 onSaveWord={handleSaveWord}
                 onLookupWord={openDictionaryForWord}
@@ -2063,9 +2257,12 @@ export default function App() {
               <MediaShadowingView
                 lessons={shadowingLessons}
                 initialPracticeTab={mediaSubTab}
+                activityProgressMap={activityProgressMap}
+                progressScopeKey={user?.uid || 'guest'}
                 languageMode={languageMode}
                 onChangeLanguageMode={handleChangeLanguageMode}
                 onSaveLesson={handleSaveShadowingLesson}
+                onSaveActivityProgress={handleSaveActivityProgress}
                 onLookupWord={openDictionaryForWord}
               />
             )}

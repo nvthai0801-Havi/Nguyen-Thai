@@ -5,6 +5,7 @@ import {
   BookOpen,
   Bot,
   CheckCircle2,
+  Clock,
   ExternalLink,
   Eye,
   EyeOff,
@@ -33,6 +34,7 @@ import { CURRICULUM_CATEGORIES } from '../data/curriculum';
 import { getCategoryBentoStyle, getCategoryImage, getShadowingLessonImage } from '../data/mediaImages';
 import { YOUTUBE_ENGLISH_CHANNELS } from '../data/shadowingBank';
 import {
+  ActivityProgressRecord,
   CefrLevel,
   LanguageMode,
   PronunciationFeedback,
@@ -62,6 +64,11 @@ import { CategoryArtwork, FeatureCardArtwork } from './MascotIllustrations';
 import { PronunciationResultPanel } from './PronunciationResultPanel';
 import { WaveformMeter } from './WaveformMeter';
 import { findCachedShadowingLesson } from '../utils/shadowingCache';
+import {
+  loadPracticeDraft,
+  makeActivityItemId,
+  savePracticeDraft,
+} from '../utils/progressStorage';
 
 interface YtPlayerInstance {
   playVideo: () => void;
@@ -155,9 +162,14 @@ function loadYouTubeIframeApi(): Promise<YtNamespace> {
 interface MediaShadowingViewProps {
   lessons: ShadowingLessonData[];
   initialPracticeTab?: 'shadowing' | 'dictation' | 'qa';
+  activityProgressMap?: Record<string, ActivityProgressRecord>;
+  progressScopeKey?: string;
   languageMode?: LanguageMode;
   onChangeLanguageMode?: (mode: LanguageMode) => void;
   onSaveLesson: (lesson: ShadowingLessonData) => Promise<void>;
+  onSaveActivityProgress?: (
+    record: Omit<ActivityProgressRecord, 'itemId' | 'updatedAtMs'> & { rawId: string },
+  ) => Promise<void>;
   onLookupWord: (word: string, context: string) => void;
 }
 
@@ -448,9 +460,12 @@ function computeYoutubeSegmentStopSec(
 export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
   lessons,
   initialPracticeTab,
+  activityProgressMap = {},
+  progressScopeKey = 'guest',
   languageMode: propLanguageMode,
   onChangeLanguageMode,
   onSaveLesson,
+  onSaveActivityProgress,
   onLookupWord,
 }) => {
   const initialVoice = getVoicePreferences();
@@ -466,7 +481,9 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('ALL');
   const [selectedChannelFilter, setSelectedChannelFilter] = useState<string>('ALL');
   const [filterLevel, setFilterLevel] = useState<'ALL' | CefrLevel>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'in_progress' | 'completed'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const lastMediaSaveSigRef = useRef<string>('');
 
   // Curated YouTube Channel Live Browser State (Mode A)
   const [channelInput, setChannelInput] = useState('https://www.youtube.com/@DailyEnglishStories27/videos');
@@ -999,6 +1016,24 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
       )
     : 0;
 
+  const getMediaProgressInfo = (lesson: ShadowingLessonData) => {
+    const key = lesson.sourceType === 'youtube' && lesson.embedId ? `yt_${lesson.embedId}` : lesson.id;
+    const act =
+      activityProgressMap[makeActivityItemId('media', key)] ||
+      activityProgressMap[makeActivityItemId('media', lesson.id)];
+    const total = Math.max(1, lesson.lines?.length || 1);
+    if (!act) {
+      return { status: 'not_started' as const, completedCount: 0, totalCount: total, bestScore: 0, lastStage: 'shadowing' };
+    }
+    return {
+      status: act.status,
+      completedCount: act.completedCount || 0,
+      totalCount: Math.max(total, act.totalCount || total),
+      bestScore: act.bestScore || 0,
+      lastStage: act.lastStage || 'shadowing',
+    };
+  };
+
   const filteredLessons = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return lessons.filter((les) => {
@@ -1019,6 +1054,11 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
         if (!handleMatch) return false;
       }
       if (filterLevel !== 'ALL' && les.level !== filterLevel) return false;
+      if (statusFilter !== 'all') {
+        const info = getMediaProgressInfo(les);
+        if (statusFilter === 'completed' && info.status !== 'completed') return false;
+        if (statusFilter === 'in_progress' && info.status !== 'in_progress') return false;
+      }
       if (q) {
         const matchTitle = les.title.toLowerCase().includes(q);
         const matchDesc = (les.descriptionVi || '').toLowerCase().includes(q);
@@ -1030,7 +1070,7 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
       }
       return true;
     });
-  }, [lessons, selectedCategoryId, selectedChannelFilter, filterLevel, searchQuery]);
+  }, [lessons, selectedCategoryId, selectedChannelFilter, filterLevel, statusFilter, searchQuery, activityProgressMap]);
 
   const linkLessons = useMemo(
     () => lessons.filter((l) => l.sourceType === 'youtube' || l.sourceType === 'spotify' || !l.categoryId),
@@ -1233,21 +1273,34 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
         }
       : lesson;
 
+    const draftKey = `media_${effectiveLesson.sourceType === 'youtube' && effectiveLesson.embedId ? `yt_${effectiveLesson.embedId}` : effectiveLesson.id}`;
+    const draft = loadPracticeDraft<{
+      selectedLineIdx?: number;
+      shadowingLineScores?: Record<number, ShadowingLineScoreItem>;
+      dictIdx?: number;
+      dictResults?: Record<number, DictationCheckResult>;
+      dictAidUsage?: Record<number, DictationAidUsage>;
+    }>(progressScopeKey, draftKey);
+    const maxLine = Math.max(0, (effectiveLesson.lines?.length || 1) - 1);
+    const restoredLineIdx = typeof draft?.selectedLineIdx === 'number' ? Math.max(0, Math.min(maxLine, draft.selectedLineIdx)) : 0;
+    const restoredDictIdx = typeof draft?.dictIdx === 'number' ? Math.max(0, Math.min(maxLine, draft.dictIdx)) : 0;
+
+    lastMediaSaveSigRef.current = '';
     setActiveLesson(effectiveLesson);
     setPracticeTab(initialTab);
-    setCurrentTime(effectiveLesson.lines[0]?.startSec ?? 0);
-    setSelectedLineIdx(0);
+    setCurrentTime(effectiveLesson.lines[restoredLineIdx]?.startSec ?? effectiveLesson.lines[0]?.startSec ?? 0);
+    setSelectedLineIdx(restoredLineIdx);
     setFeedback(null);
     setRecordedAudioUrl(null);
-    setShadowingLineScores({});
+    setShadowingLineScores(draft?.shadowingLineScores || {});
     setShadowingSummary(null);
-    setDictIdx(0);
-    setDictInput('');
+    setDictIdx(restoredDictIdx);
+    setDictInput(draft?.dictResults?.[restoredDictIdx]?.userText || '');
     setDictStarted(false);
     setDictShowHint(false);
     setDictRevealAnswer(false);
-    setDictResults({});
-    setDictAidUsage({});
+    setDictResults(draft?.dictResults || {});
+    setDictAidUsage(draft?.dictAidUsage || {});
     setDictSubmissionEval(null);
     setQaMessages([
       {
@@ -2322,12 +2375,76 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
         sentenceDetails: attempted,
       });
       setDictSubmissionEval(res);
+      if (onSaveActivityProgress && activeLesson) {
+        const rawKey = activeLesson.sourceType === 'youtube' && activeLesson.embedId ? `yt_${activeLesson.embedId}` : activeLesson.id;
+        const doneStatus = completedTotal >= totalLen || avgAcc >= 70 ? 'completed' : 'in_progress';
+        void onSaveActivityProgress({
+          rawId: rawKey,
+          itemType: 'media',
+          status: doneStatus,
+          completedCount: completedTotal,
+          totalCount: Math.max(1, totalLen),
+          bestScore: avgAcc,
+          lastStage: 'dictation',
+          lastIndex: dictIdx,
+        });
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Không thể nộp bài và chấm điểm Dictation.');
     } finally {
       setSubmittingDictation(false);
     }
   };
+
+  useEffect(() => {
+    if (!activeLesson) return;
+    const rawKey = activeLesson.sourceType === 'youtube' && activeLesson.embedId ? `yt_${activeLesson.embedId}` : activeLesson.id;
+    const shadowDoneCount = Object.keys(shadowingLineScores).length;
+    const dictDoneCount = Object.keys(dictResults).length;
+    const totalCount = Math.max(1, activeLesson.lines?.length || 1);
+
+    if (shadowDoneCount > 0 || dictDoneCount > 0) {
+      savePracticeDraft(progressScopeKey, `media_${rawKey}`, {
+        selectedLineIdx,
+        shadowingLineScores,
+        dictIdx,
+        dictResults,
+        dictAidUsage,
+      });
+    }
+
+    if (!onSaveActivityProgress || (shadowDoneCount === 0 && dictDoneCount === 0)) return;
+    const completedCount = Math.max(shadowDoneCount, dictDoneCount);
+    const avgShadow =
+      shadowDoneCount > 0
+        ? Math.round(
+            Object.values(shadowingLineScores).reduce((sum, s) => sum + (s.score || 0), 0) / shadowDoneCount,
+          )
+        : 0;
+    const avgDict =
+      dictDoneCount > 0
+        ? Math.round(
+            Object.values(dictResults).reduce((sum, r) => sum + (r.accuracy || 0), 0) / dictDoneCount,
+          )
+        : 0;
+    const bestScore = Math.max(avgShadow, avgDict);
+    const status: 'in_progress' | 'completed' =
+      shadowDoneCount >= totalCount || dictDoneCount >= totalCount ? 'completed' : 'in_progress';
+    const sig = `${rawKey}|${practiceTab}|${shadowDoneCount}|${dictDoneCount}|${bestScore}|${status}`;
+    if (lastMediaSaveSigRef.current === sig) return;
+    lastMediaSaveSigRef.current = sig;
+
+    void onSaveActivityProgress({
+      rawId: rawKey,
+      itemType: 'media',
+      status,
+      completedCount,
+      totalCount,
+      bestScore,
+      lastStage: practiceTab,
+      lastIndex: practiceTab === 'dictation' ? dictIdx : selectedLineIdx,
+    });
+  }, [activeLesson?.id, activeLesson?.embedId, practiceTab, selectedLineIdx, dictIdx, shadowingLineScores, dictResults, dictAidUsage]);
 
   // AI Q&A Handlers
   const submitLessonQuestion = async (payload: {
@@ -2998,59 +3115,107 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
                   </button>
                 ))}
               </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-slate-600 dark:text-slate-400 mr-1">Tiến độ:</span>
+                {(
+                  [
+                    { id: 'all', label: 'Tất cả' },
+                    { id: 'in_progress', label: 'Đang làm dở' },
+                    { id: 'completed', label: 'Đã hoàn thành' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setStatusFilter(opt.id)}
+                    className={`px-2.5 py-1 rounded-md border transition-colors cursor-pointer ${
+                      statusFilter === opt.id
+                        ? opt.id === 'completed'
+                          ? 'bg-emerald-600 text-white border-emerald-600 font-semibold'
+                          : opt.id === 'in_progress'
+                            ? 'bg-amber-500 text-slate-950 border-amber-500 font-semibold'
+                            : 'bg-[#243658] dark:bg-sky-500 text-white dark:text-slate-950 border-[#243658] dark:border-sky-400 font-semibold'
+                        : 'bg-white dark:bg-[#1E293B] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Lesson Cards Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-              {filteredLessons.map((les) => (
-                <div
-                  key={les.id}
-                  className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 shadow-xs rounded-2xl overflow-hidden flex flex-col justify-between hover:border-[#243658] dark:hover:border-sky-400 transition-all hover:-translate-y-0.5"
-                >
-                  <div>
-                    <div className="aspect-video bg-slate-950 relative overflow-hidden border-b border-slate-100 dark:border-slate-800">
-                      <img
-                        src={getShadowingLessonImage(les)}
-                        alt={les.title}
-                        referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          e.currentTarget.src = getCategoryImage(les.categoryId);
-                        }}
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
+              {filteredLessons.map((les) => {
+                const prog = getMediaProgressInfo(les);
+                return (
+                  <div
+                    key={les.id}
+                    className={`bg-white dark:bg-[#1E293B] border shadow-xs rounded-2xl overflow-hidden flex flex-col justify-between hover:border-[#243658] dark:hover:border-sky-400 transition-all hover:-translate-y-0.5 ${
+                      prog.status === 'completed'
+                        ? 'border-emerald-300 dark:border-emerald-700/70'
+                        : prog.status === 'in_progress'
+                          ? 'border-amber-300 dark:border-amber-700/70'
+                          : 'border-slate-200 dark:border-slate-700/80'
+                    }`}
+                  >
+                    <div>
+                      <div className="aspect-video bg-slate-950 relative overflow-hidden border-b border-slate-100 dark:border-slate-800">
+                        <img
+                          src={getShadowingLessonImage(les)}
+                          alt={les.title}
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            e.currentTarget.src = getCategoryImage(les.categoryId);
+                          }}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
 
-                    <div className="p-5 space-y-2">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                        <span className="font-mono font-semibold text-sky-700 dark:text-sky-300">{les.level}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{les.categoryTitleVi || 'Bài học Media'}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">{les.lines.length} câu</span>
-                        {les.fullSynced && (
-                          <>
+                      <div className="p-5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-semibold text-sky-700 dark:text-sky-300">{les.level}</span>
                             <span aria-hidden="true">·</span>
-                            <span className="text-emerald-700 dark:text-emerald-300 font-medium">Đã đồng bộ đủ</span>
-                          </>
+                            <span className="tabular-nums">{les.lines.length} câu</span>
+                            {les.fullSynced && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-emerald-700 dark:text-emerald-300 font-medium">Đã đồng bộ đủ</span>
+                              </>
+                            )}
+                          </div>
+                          {prog.status === 'completed' && (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-700/60 text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1 font-semibold">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              Đã hoàn thành{prog.bestScore > 0 ? ` (${prog.bestScore}%)` : ''}
+                            </span>
+                          )}
+                          {prog.status === 'in_progress' && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-700/60 text-amber-800 dark:text-amber-300 inline-flex items-center gap-1 font-semibold">
+                              <Clock className="w-3.5 h-3.5 shrink-0" />
+                              Đang làm dở ({prog.completedCount}/{prog.totalCount} câu)
+                            </span>
+                          )}
+                        </div>
+                        {les.sourceType === 'youtube' && (
+                          <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                            <Video className="w-3.5 h-3.5 shrink-0" />
+                            <span>Video YouTube{les.channelHandle ? ` · ${les.channelHandle}` : ''}</span>
+                          </div>
+                        )}
+                        <h3 className="text-base font-semibold text-[#243658] dark:text-slate-100">{les.title}</h3>
+                        {les.descriptionVi && (
+                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{les.descriptionVi}</p>
                         )}
                       </div>
-                      {les.sourceType === 'youtube' && (
-                        <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
-                          <Video className="w-3.5 h-3.5 shrink-0" />
-                          <span>Video YouTube{les.channelHandle ? ` · ${les.channelHandle}` : ''}</span>
-                        </div>
-                      )}
-                      <h3 className="text-base font-semibold text-[#243658] dark:text-slate-100">{les.title}</h3>
-                      {les.descriptionVi && (
-                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{les.descriptionVi}</p>
-                      )}
                     </div>
-                  </div>
 
-                  <div className="px-5 pb-5 pt-1 grid grid-cols-3 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openLesson(les, 'shadowing')}
+                    <div className="px-5 pb-5 pt-1 grid grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openLesson(les, 'shadowing')}
                       className="px-2.5 py-2 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-xs rounded-lg cursor-pointer whitespace-nowrap"
                     >
                       Shadowing
@@ -3071,7 +3236,8 @@ export const MediaShadowingView: React.FC<MediaShadowingViewProps> = ({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             {filteredLessons.length === 0 && (

@@ -9,6 +9,7 @@ import {
   BookOpen,
   CheckCircle2,
   ChevronRight,
+  Clock,
   Eye,
   EyeOff,
   Languages,
@@ -62,6 +63,14 @@ import {
   collectConsecutiveAiLines,
   isDialogueLineSaved,
 } from '../utils/roleplayScript';
+import {
+  clearPracticeDraft,
+  getLessonStepLabelVi,
+  getLessonStepOrder,
+  isLessonCompleted,
+  loadPracticeDraft,
+  savePracticeDraft,
+} from '../utils/progressStorage';
 import { ClickableTranscript } from './ClickableTranscript';
 import { CategoryArtwork, FeatureCardArtwork } from './MascotIllustrations';
 import { PronunciationResultPanel } from './PronunciationResultPanel';
@@ -79,6 +88,7 @@ interface LearningJourneyViewProps {
   recommendedLevel?: CefrLevel;
   preferredCategories?: string[];
   lessonProgress: LessonProgressRecord[];
+  progressScopeKey?: string;
   savedWords?: SavedWordRecord[];
   languageMode?: LanguageMode;
   onChangeLanguageMode?: (mode: LanguageMode) => void;
@@ -107,6 +117,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
   savedWords = [],
   languageMode: propLanguageMode,
   onChangeLanguageMode,
+  progressScopeKey = 'guest',
   onSaveWord,
   onSaveMistake,
   onSaveLessonProgress,
@@ -121,9 +132,11 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
   };
   const [selectedCategory, setSelectedCategory] = useState<CurriculumCategory | null>(null);
   const [selectedLevel, setSelectedLevel] = useState<CefrLevel>(recommendedLevel);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'in_progress' | 'completed'>('all');
   const [activeLesson, setActiveLesson] = useState<StructuredLessonData | null>(null);
   const [loadingLesson, setLoadingLesson] = useState(false);
   const [step, setStep] = useState<LessonStep>('intro');
+  const lastSavedSnapshotRef = useRef<string>('');
 
   // Quiz state
   const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
@@ -632,25 +645,100 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
 
   const initLesson = (lesson: StructuredLessonData) => {
     setActiveLesson(lesson);
-    setStep('intro');
-    setQuizAnswers({});
-    setQuizScore(null);
-    setQuizMistakeIndices([]);
-    setSpeakIdx(0);
+    const existingRecord = lessonProgress.find((p) => p.lessonKey === lesson.lessonKey);
+    const isAlreadyDone = isLessonCompleted(existingRecord);
+    const savedDraft = !isAlreadyDone
+      ? loadPracticeDraft<{
+          step?: LessonStep;
+          quizAnswers?: Record<number, number>;
+          quizScore?: number | null;
+          quizMistakeIndices?: number[];
+          speakIdx?: number;
+          speakingScores?: number[];
+          roleplayPhase?: 'dialogue_qa' | 'free_roleplay';
+          rolesSwapped?: boolean;
+          scriptCursor?: number;
+          dialogueQaReadyForNext?: boolean;
+          turns?: RoleplayTurn[];
+        }>(progressScopeKey, `lesson_${lesson.lessonKey}`)
+      : null;
+
+    lastSavedSnapshotRef.current = '';
+    setQuizAnswers(savedDraft?.quizAnswers || {});
+    setQuizScore(typeof savedDraft?.quizScore === 'number' ? savedDraft.quizScore : null);
+    setQuizMistakeIndices(Array.isArray(savedDraft?.quizMistakeIndices) ? savedDraft.quizMistakeIndices : []);
+    setSpeakIdx(typeof savedDraft?.speakIdx === 'number' ? Math.max(0, Math.min((lesson.dialogue?.length || 1) - 1, savedDraft.speakIdx)) : 0);
     setSpeakFeedback(null);
     setLiveTranscript('');
     setLastSpeakPayload(null);
-    setSpeakingScores([]);
-    setRoleplayPhase('dialogue_qa');
-    setRolesSwapped(false);
+    setSpeakingScores(Array.isArray(savedDraft?.speakingScores) ? savedDraft.speakingScores : []);
+    setRoleplayPhase(savedDraft?.roleplayPhase === 'free_roleplay' ? 'free_roleplay' : 'dialogue_qa');
+    setRolesSwapped(Boolean(savedDraft?.rolesSwapped));
     setShowScriptHint(true);
     setShowRoleplayDialogueRef(false);
-    startLessonScriptedRoleplay(lesson, false, true, false);
+
+    if (savedDraft?.turns && Array.isArray(savedDraft.turns) && savedDraft.turns.length > 0) {
+      setTurns(savedDraft.turns.slice(-24));
+      setScriptCursor(typeof savedDraft.scriptCursor === 'number' ? savedDraft.scriptCursor : 0);
+      setDialogueQaReadyForNext(Boolean(savedDraft.dialogueQaReadyForNext));
+    } else {
+      startLessonScriptedRoleplay(lesson, false, true, false);
+    }
+
+    const restoredStep = savedDraft?.step && savedDraft.step !== 'summary' ? savedDraft.step : 'intro';
+    setStep(restoredStep);
     setPendingRoleplayUserText(null);
     setLastFailedRoleplayPayload(null);
     setRubric(null);
     setErrorMsg(null);
   };
+
+  useEffect(() => {
+    if (!activeLesson || step === 'summary') return;
+    const avgSpeak =
+      speakingScores.length > 0
+        ? Math.round(speakingScores.reduce((a, b) => a + b, 0) / speakingScores.length)
+        : 0;
+    const userTurnsCount = turns.filter((t) => t.speaker === 'user').length;
+    const completedSteps = getLessonStepOrder(step);
+
+    savePracticeDraft(progressScopeKey, `lesson_${activeLesson.lessonKey}`, {
+      step,
+      quizAnswers,
+      quizScore,
+      quizMistakeIndices,
+      speakIdx,
+      speakingScores,
+      roleplayPhase,
+      rolesSwapped,
+      scriptCursor,
+      dialogueQaReadyForNext,
+      turns: turns.slice(-24),
+    });
+
+    const saveSig = `${activeLesson.lessonKey}|${step}|${quizScore ?? -1}|${avgSpeak}|${speakingScores.length}|${userTurnsCount}`;
+    if (lastSavedSnapshotRef.current === saveSig) return;
+    lastSavedSnapshotRef.current = saveSig;
+
+    const existing = lessonProgress.find((p) => p.lessonKey === activeLesson.lessonKey);
+    if (existing && isLessonCompleted(existing)) return;
+
+    void onSaveLessonProgress(
+      {
+        lessonKey: activeLesson.lessonKey,
+        categoryId: activeLesson.categoryId,
+        topicTitle: activeLesson.titleVi,
+        level: activeLesson.level,
+        quizScore: quizScore ?? 0,
+        speakingScore: avgSpeak,
+        roleplayScore: existing?.roleplayScore || 0,
+        status: 'in_progress',
+        currentStep: step,
+        completedSteps,
+      },
+      0,
+    );
+  }, [activeLesson?.lessonKey, step, quizScore, speakingScores.length, turns.length, speakIdx, roleplayPhase, scriptCursor]);
 
   const handleGradeQuiz = async () => {
     if (!activeLesson) return;
@@ -958,6 +1046,7 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
           ? Math.round(speakingScores.reduce((a, b) => a + b, 0) / speakingScores.length)
           : evalRes.pronunciation;
 
+      clearPracticeDraft(progressScopeKey, `lesson_${activeLesson.lessonKey}`);
       await onSaveLessonProgress(
         {
           lessonKey: activeLesson.lessonKey,
@@ -967,6 +1056,9 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
           quizScore: quizScore ?? 100,
           speakingScore: avgSpeak,
           roleplayScore: evalRes.overallScore,
+          status: 'completed',
+          currentStep: 'summary',
+          completedSteps: 8,
         },
         60,
       );
@@ -1132,8 +1224,27 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                 </div>
               </div>
               <div className="px-3.5 py-2 rounded-xl bg-white/90 dark:bg-slate-900/85 border border-slate-200 dark:border-slate-700 text-xs text-[#243658] dark:text-slate-200 font-mono font-semibold tabular-nums">
-                Đã hoàn thành {new Set(lessonProgress.filter((p) => p.categoryId === selectedCategory.id).map((p) => p.lessonKey.replace(/_(A1|A2|B1|B2|C1)$/, ''))).size}/
-                {selectedCategory.topics.length} chủ đề
+                {(() => {
+                  const doneIds = new Set(
+                    lessonProgress
+                      .filter((p) => p.categoryId === selectedCategory.id && isLessonCompleted(p))
+                      .map((p) => p.lessonKey.replace(/_(A1|A2|B1|B2|C1)$/, '')),
+                  );
+                  const inProgIds = new Set(
+                    lessonProgress
+                      .filter((p) => p.categoryId === selectedCategory.id && !isLessonCompleted(p))
+                      .map((p) => p.lessonKey.replace(/_(A1|A2|B1|B2|C1)$/, ''))
+                      .filter((id) => !doneIds.has(id)),
+                  );
+                  return (
+                    <>
+                      Đã hoàn thành {doneIds.size}/{selectedCategory.topics.length} chủ đề
+                      {inProgIds.size > 0 && (
+                        <span className="text-amber-700 dark:text-amber-300"> · {inProgIds.size} đang làm dở</span>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             </div>
           );
@@ -1143,9 +1254,19 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
             {CURRICULUM_CATEGORIES.map((cat) => {
               const isPreferred = preferredCategories.includes(cat.id);
-              const doneCount = new Set(
-                lessonProgress.filter((p) => p.categoryId === cat.id).map((p) => p.lessonKey.replace(/_(A1|A2|B1|B2|C1)$/, '')),
-              ).size;
+              const doneIds = new Set(
+                lessonProgress
+                  .filter((p) => p.categoryId === cat.id && isLessonCompleted(p))
+                  .map((p) => p.lessonKey.replace(/_(A1|A2|B1|B2|C1)$/, '')),
+              );
+              const inProgIds = new Set(
+                lessonProgress
+                  .filter((p) => p.categoryId === cat.id && !isLessonCompleted(p))
+                  .map((p) => p.lessonKey.replace(/_(A1|A2|B1|B2|C1)$/, ''))
+                  .filter((id) => !doneIds.has(id)),
+              );
+              const doneCount = doneIds.size;
+              const inProgCount = inProgIds.size;
               const bento = getCategoryBentoStyle(cat.id);
               return (
                 <button
@@ -1182,11 +1303,14 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="px-4 pb-4 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                    <span className="font-mono tabular-nums">
-                      Đã xong {doneCount}/{cat.topics.length}
+                  <div className="px-4 pb-4 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="font-mono tabular-nums truncate">
+                      Xong {doneCount}/{cat.topics.length}
+                      {inProgCount > 0 && (
+                        <span className="text-amber-700 dark:text-amber-300 font-semibold"> · {inProgCount} dở</span>
+                      )}
                     </span>
-                    <span className="text-[#243658] dark:text-sky-300 inline-flex items-center gap-1 font-semibold group-hover:translate-x-0.5 transition-transform">
+                    <span className="text-[#243658] dark:text-sky-300 inline-flex items-center gap-1 font-semibold group-hover:translate-x-0.5 transition-transform shrink-0">
                       Mở danh mục <ArrowRight className="w-3.5 h-3.5" />
                     </span>
                   </div>
@@ -1196,78 +1320,162 @@ export const LearningJourneyView: React.FC<LearningJourneyViewProps> = ({
           </div>
         ) : (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-slate-500 dark:text-slate-400">Chọn độ khó & độ dài hội thoại:</span>
-              {(['A1', 'A2', 'B1', 'B2', 'C1'] as CefrLevel[]).map((lvl) => (
-                <button
-                  key={lvl}
-                  type="button"
-                  onClick={() => setSelectedLevel(lvl)}
-                  className={`px-3 py-1.5 text-xs font-mono tabular-nums rounded-lg border cursor-pointer transition-colors ${
-                    selectedLevel === lvl
-                      ? 'bg-[#243658] text-white border-[#243658] dark:bg-sky-500 dark:text-slate-950 dark:border-sky-400 font-semibold'
-                      : 'bg-white dark:bg-[#1E293B] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  {lvl} · {EXPECTED_DIALOGUE_LINES[lvl]} câu
-                </button>
-              ))}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-slate-500 dark:text-slate-400">Chọn độ khó & độ dài hội thoại:</span>
+                {(['A1', 'A2', 'B1', 'B2', 'C1'] as CefrLevel[]).map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => setSelectedLevel(lvl)}
+                    className={`px-3 py-1.5 text-xs font-mono tabular-nums rounded-lg border cursor-pointer transition-colors ${
+                      selectedLevel === lvl
+                        ? 'bg-[#243658] text-white border-[#243658] dark:bg-sky-500 dark:text-slate-950 dark:border-sky-400 font-semibold'
+                        : 'bg-white dark:bg-[#1E293B] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {lvl} · {EXPECTED_DIALOGUE_LINES[lvl]} câu
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700 rounded-lg text-xs w-fit">
+                {(
+                  [
+                    { id: 'all', label: 'Tất cả' },
+                    { id: 'in_progress', label: 'Đang làm dở' },
+                    { id: 'completed', label: 'Đã hoàn thành' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setStatusFilter(opt.id)}
+                    className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                      statusFilter === opt.id
+                        ? opt.id === 'completed'
+                          ? 'bg-emerald-600 text-white font-semibold'
+                          : opt.id === 'in_progress'
+                            ? 'bg-amber-500 text-slate-950 font-semibold'
+                            : 'bg-[#243658] text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {selectedCategory.topics.map((topic) => {
-                const completedAtLevel = lessonProgress.find(
-                  (p) => p.lessonKey === `${topic.id}_${selectedLevel}`,
-                );
-                const completedAny =
-                  completedAtLevel ||
-                  lessonProgress.find((p) => p.lessonKey.replace(/_(A1|A2|B1|B2|C1)$/, '') === topic.id);
-                return (
-                  <div
-                    key={topic.id}
-                    className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700/80 rounded-xl p-5 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none"
-                  >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                        <span className="font-mono text-sky-700 dark:text-sky-300 font-semibold">
-                          Gợi ý {topic.defaultLevel} · Chuẩn A1–C1
-                        </span>
-                        {completedAny && (
-                          <span className="text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1 font-medium">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Đã học ({completedAny.roleplayScore}%)
+              {selectedCategory.topics
+                .map((topic) => {
+                  const atLevel = lessonProgress.find((p) => p.lessonKey === `${topic.id}_${selectedLevel}`);
+                  const anyRecords = lessonProgress.filter(
+                    (p) => p.lessonKey.replace(/_(A1|A2|B1|B2|C1)$/, '') === topic.id,
+                  );
+                  const bestRecord =
+                    atLevel ||
+                    anyRecords.find((r) => isLessonCompleted(r)) ||
+                    anyRecords[0];
+                  const isDone = bestRecord ? isLessonCompleted(bestRecord) : false;
+                  const isInProg = Boolean(bestRecord && !isDone);
+                  return { topic, atLevel, bestRecord, isDone, isInProg };
+                })
+                .filter(({ isDone, isInProg }) => {
+                  if (statusFilter === 'completed') return isDone;
+                  if (statusFilter === 'in_progress') return isInProg;
+                  return true;
+                })
+                .map(({ topic, atLevel, bestRecord, isDone, isInProg }) => {
+                  const activeIsInProg = Boolean(atLevel && !isLessonCompleted(atLevel));
+                  const activeIsDone = Boolean(atLevel && isLessonCompleted(atLevel));
+                  return (
+                    <div
+                      key={topic.id}
+                      className={`bg-white dark:bg-[#1E293B] border rounded-xl p-5 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none ${
+                        isDone
+                          ? 'border-emerald-300 dark:border-emerald-700/70'
+                          : isInProg
+                            ? 'border-amber-300 dark:border-amber-700/70'
+                            : 'border-slate-200 dark:border-slate-700/80'
+                      }`}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                          <span className="font-mono text-sky-700 dark:text-sky-300 font-semibold">
+                            Gợi ý {topic.defaultLevel} · Chuẩn A1–C1
                           </span>
-                        )}
+                          {isDone && bestRecord && (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-700/60 text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1 font-semibold">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              Đã hoàn thành ({bestRecord.roleplayScore}%)
+                            </span>
+                          )}
+                          {isInProg && bestRecord && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-700/60 text-amber-800 dark:text-amber-300 inline-flex items-center gap-1 font-semibold">
+                              <Clock className="w-3.5 h-3.5 shrink-0" />
+                              Đang làm dở · {getLessonStepLabelVi(bestRecord.currentStep)}
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="text-base font-semibold text-[#243658] dark:text-slate-100">{topic.titleVi}</h3>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">{topic.titleEn}</div>
+                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed pt-1">{topic.summaryVi}</p>
                       </div>
-                      <h3 className="text-base font-semibold text-[#243658] dark:text-slate-100">{topic.titleVi}</h3>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">{topic.titleEn}</div>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed pt-1">{topic.summaryVi}</p>
-                    </div>
 
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openTopicLesson(topic, selectedLevel)}
-                        disabled={loadingLesson}
-                        className="flex-1 px-3.5 py-2 bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-xs rounded-lg cursor-pointer disabled:opacity-50"
-                      >
-                        Học cấp độ {selectedLevel} ({EXPECTED_DIALOGUE_LINES[selectedLevel]} câu)
-                      </button>
-                      {selectedLevel !== topic.defaultLevel && (
+                      <div className="flex gap-2">
                         <button
                           type="button"
-                          onClick={() => openTopicLesson(topic, topic.defaultLevel)}
+                          onClick={() => openTopicLesson(topic, selectedLevel)}
                           disabled={loadingLesson}
-                          className="px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-200 text-xs font-medium rounded-lg cursor-pointer disabled:opacity-50"
+                          className={`flex-1 px-3.5 py-2 font-semibold text-xs rounded-lg cursor-pointer disabled:opacity-50 transition-colors ${
+                            activeIsInProg
+                              ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                              : activeIsDone
+                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                : 'bg-[#243658] hover:bg-[#1B2A47] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950'
+                          }`}
                         >
-                          Gợi ý {topic.defaultLevel}
+                          {activeIsInProg
+                            ? `Tiếp tục ${selectedLevel} (${getLessonStepLabelVi(atLevel?.currentStep)})`
+                            : activeIsDone
+                              ? `Học lại cấp độ ${selectedLevel}`
+                              : `Học cấp độ ${selectedLevel} (${EXPECTED_DIALOGUE_LINES[selectedLevel]} câu)`}
                         </button>
-                      )}
+                        {selectedLevel !== topic.defaultLevel && (
+                          <button
+                            type="button"
+                            onClick={() => openTopicLesson(topic, topic.defaultLevel)}
+                            disabled={loadingLesson}
+                            className="px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-200 text-xs font-medium rounded-lg cursor-pointer disabled:opacity-50"
+                          >
+                            Gợi ý {topic.defaultLevel}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
             </div>
+            {selectedCategory.topics.filter((topic) => {
+              const atLevel = lessonProgress.find((p) => p.lessonKey === `${topic.id}_${selectedLevel}`);
+              const anyRecords = lessonProgress.filter(
+                (p) => p.lessonKey.replace(/_(A1|A2|B1|B2|C1)$/, '') === topic.id,
+              );
+              const bestRecord = atLevel || anyRecords.find((r) => isLessonCompleted(r)) || anyRecords[0];
+              const isDone = bestRecord ? isLessonCompleted(bestRecord) : false;
+              const isInProg = Boolean(bestRecord && !isDone);
+              if (statusFilter === 'completed') return isDone;
+              if (statusFilter === 'in_progress') return isInProg;
+              return true;
+            }).length === 0 && (
+              <div className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                {statusFilter === 'completed'
+                  ? 'Chưa có bài học nào đã hoàn thành trong danh mục này.'
+                  : 'Không có bài học nào đang làm dở trong danh mục này.'}
+              </div>
+            )}
           </div>
         )}
       </div>

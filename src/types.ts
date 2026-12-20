@@ -338,6 +338,8 @@ export interface MistakeReviewRecord {
   createdAtMs: number;
 }
 
+export type ProgressStatus = 'in_progress' | 'completed';
+
 export interface LessonProgressRecord {
   lessonKey: string;
   categoryId: string;
@@ -346,6 +348,24 @@ export interface LessonProgressRecord {
   quizScore: number;
   speakingScore: number;
   roleplayScore: number;
+  status?: ProgressStatus;
+  currentStep?: string;
+  completedSteps?: number;
+  updatedAtMs?: number;
+}
+
+export type ActivityItemType = 'scenario' | 'media' | 'reflex' | 'lesson';
+
+export interface ActivityProgressRecord {
+  itemId: string;
+  itemType: ActivityItemType;
+  status: ProgressStatus;
+  completedCount: number;
+  totalCount: number;
+  bestScore: number;
+  lastStage: string;
+  lastIndex: number;
+  updatedAtMs?: number;
 }
 
 export interface PlacementQuestion {

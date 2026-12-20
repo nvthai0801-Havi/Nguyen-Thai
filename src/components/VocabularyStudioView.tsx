@@ -10,6 +10,7 @@ import {
   BookOpen,
   CalendarClock,
   CheckCircle2,
+  Clock,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -1721,7 +1722,17 @@ export const VocabularyStudioView: React.FC<VocabularyStudioViewProps> = ({
                               <div className="space-y-1.5">
                                 <div className="flex items-center justify-between gap-1 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                                   <span>{mastered}/{count} ({pct}%)</span>
-                                  {missedCount > 0 ? (
+                                  {count > 0 && mastered >= count ? (
+                                    <span className="text-emerald-700 dark:text-emerald-300 font-semibold inline-flex items-center gap-1">
+                                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                      Đã hoàn thành
+                                    </span>
+                                  ) : mastered > 0 ? (
+                                    <span className="text-amber-700 dark:text-amber-300 font-semibold inline-flex items-center gap-1">
+                                      <Clock className="w-3 h-3 shrink-0" />
+                                      Đang làm dở
+                                    </span>
+                                  ) : missedCount > 0 ? (
                                     <span className="text-amber-700 dark:text-amber-300 font-semibold">
                                       {missedCount} hay sai
                                     </span>
